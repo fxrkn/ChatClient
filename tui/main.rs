@@ -1,4 +1,6 @@
 use std::io::stdout;
+mod karakter;
+use karakter::kyarakutaa;
 
 use crossterm::{
 	event::{read, Event, KeyCode},
@@ -24,8 +26,18 @@ use ratatui::layout::{
 	Direction
 };
 
-struct App{
-	sekme: usize,
+enum Satir {
+    Karakter(usize),
+    Fork,
+    YeniEkle,
+}
+
+struct App {
+    sekme: usize,
+    karakterler: Vec<kyarakutaa>,
+    yazma_modu: bool,
+    tampon: String,
+    durum: String,
 }
 
 fn main() -> std::io::Result<()>{
@@ -36,11 +48,34 @@ fn main() -> std::io::Result<()>{
 
 	let mut app = App{
 		sekme: 0,
+		karakterler: karakter::yukle(),
+		yazma_modu: false,
+		tampon: String::new(),
+		durum: String::from(" [F1] quit | [Enter] sec"),
 	};
 
 	let mut terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
 
 	loop{
+
+    	let mut gorunen = Vec::new();
+			for (i, k) in app.karakterler.iter().enumerate() {
+    		let durum = if k.acik { "[-]" } else { "[+]" };
+    		gorunen.push((format!("{} {}", durum, k.isim), Satir::Karakter(i)));
+    			if k.acik {
+        			for (j, fork) in k.forklar.iter().enumerate() {
+        			let dal = if j + 1 == k.forklar.len() { " └─" } else { " ├─" };
+            		gorunen.push((format!("{} {}", dal, fork), Satir::Fork));
+        			}
+    			}
+			}
+
+			let ekle_etiket = if app.yazma_modu {
+				format!("[*] Isim girin: {}_", app.tampon)
+			} else {
+				String::from("[*] Yeni Karakter Olustur")
+			};
+			gorunen.push((ekle_etiket, Satir::YeniEkle));
 
 		terminal.draw(|frame|{
 			let ana_parcalar = Layout::default()
@@ -50,8 +85,7 @@ fn main() -> std::io::Result<()>{
 
 			let cerceve = Block::default().borders(Borders::ALL);
 
-			let sekmeler = ["asd1", "asd2", "asd3"];
-			let ogeler: Vec<ListItem> = sekmeler.iter().enumerate().map(|(i, &isim)| {
+			let ogeler: Vec<ListItem> = gorunen.iter().enumerate().map(|(i, (isim, _))| {
 				if i == app.sekme {
 					ListItem::new(format!("> {}", isim)).style(Style::default().fg(Color::Black).bg(Color::White))
 				} else {
@@ -63,37 +97,64 @@ fn main() -> std::io::Result<()>{
 			frame.render_widget(ClearWidget, frame.size());
 			frame.render_widget(liste, ana_parcalar[0]);
 
-			let alt_bilgi = Paragraph::new(" [F1] quit");
+			let alt_bilgi = Paragraph::new(app.durum.as_str());
 			frame.render_widget(alt_bilgi, ana_parcalar[1]);
 		})?;
 
 		if let Event::Key(key_binds) = read()?{
-			if key_binds.code == KeyCode::F(1){
-				break;
-			}
 
-			if key_binds.code == KeyCode::Tab{
-				app.sekme = (app.sekme + 1) % 3;
-			}
+			if app.yazma_modu {
+    		match key_binds.code {
+        		KeyCode::Esc => {
+            		app.yazma_modu = false;
+            		app.tampon.clear();
+        		}
 
-			if key_binds.code == KeyCode::Down {
-				app.sekme = (app.sekme + 1) % 3;
-			}
+        		KeyCode::Backspace => {
+            		app.tampon.pop();
+        		}
 
-			if key_binds.code == KeyCode::Up {
-				app.sekme = (app.sekme + 2) % 3;
+        		KeyCode::Char(c) if c != '|' && c != ',' => {
+            		app.tampon.push(c);
+        		}
+
+        		KeyCode::Enter => {
+            		let isim = app.tampon.trim().to_string();
+            		if !isim.is_empty() {
+                		app.karakterler.push(kyarakutaa {
+                    		isim,
+                    		forklar: vec![String::from("ana_dal")],
+                    		acik: false,
+                		});
+
+                		if let Err(e) = karakter::kaydet(&app.karakterler) {
+                    		app.durum = format!(" DISK HATASI: {}", e);
+                		}
+            		}
+            		app.tampon.clear();
+            		app.yazma_modu = false;
+        		}
+       			 _ => {}
+    		}
 			}
+			else {
+			let toplam = gorunen.len();
+			match key_binds.code {
+				KeyCode::F(1) => break,
+        		KeyCode::Down | KeyCode::Tab => app.sekme = (app.sekme + 1) % toplam,
+        		KeyCode::Up => app.sekme = (app.sekme + toplam - 1) % toplam,
+        		KeyCode::Enter => match gorunen.get(app.sekme) {
+        			Some((_, Satir::Karakter(idx))) => app.karakterler[*idx].acik = !app.karakterler[*idx].acik,
+            		Some((_, Satir::YeniEkle)) => app.yazma_modu = true,
+            		_ => {}
+            	},
+            	_ => {}
+            }
+        	}
 		}
 	}
-
 	disable_raw_mode()?;
 	let mut out = stdout();
 	out.execute(Clear(ClearType::All))?.execute(MoveTo(0, 0))?;
 	Ok(())
 }
-
-
-
-
-
-
