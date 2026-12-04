@@ -18,3 +18,8 @@ keys.json
 
 # local helper-agent settings
 .claude/
+
+# Rust / TUI
+target/
+karakterler.txt
+*.tmp
