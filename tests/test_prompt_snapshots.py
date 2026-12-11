@@ -164,6 +164,8 @@ async def test_their_history_and_the_facts_kept(make):
         engine.repo.add_summary(s.id, "day", text, day=day)
     engine.repo.add_memory(scope, "Ali's cat is called Snow.", kind="fact", key="ali.cat.name",
                            value="Snow", said_by="user", day="2026-12-08")  # fmt: skip
+    engine.repo.add_memory(scope, "Mira thinks grey weather suits coffee.", kind="fact",
+                           key="mira.opinion.weather", value="suits coffee")  # fmt: skip
     pinned = engine.repo.add_memory(scope, "Ali is allergic to nuts.", day="2026-12-08")
     engine.repo.set_pinned(pinned.id, True)
     engine.repo.add_memory(scope, "Ali laughed at the gulls.", kind="event", day="2026-12-10")

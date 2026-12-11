@@ -36,6 +36,7 @@ from chatclient.memory.repo import (
     MemoryRepo,
     Scope,
     Summary,
+    normalize_key,
     same_value,
     search_text,
 )
@@ -643,7 +644,10 @@ class MemoryEngine:
         parts.append("\n".join(history))
         facts: list[str] = []
         used = 0
+        about_user = f"{normalize_key(user)} "  # keys like "sam job", "sam cat name"
         for m in self.repo.known_facts(scope):
+            if not m.pinned and not (m.slot or "").startswith(about_user):
+                continue  # the user's own facts; the rest comes up when it's relevant
             cost = estimate_tokens(m.content) + 2
             if used + cost > KNOWN_TOKENS:
                 break
