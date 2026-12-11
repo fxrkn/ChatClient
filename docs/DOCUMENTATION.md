@@ -209,7 +209,15 @@ chatclient -p "a question"            # one answer, then exit
 chatclient --set-key openrouter       # store an API key
 chatclient --serve                    # for other front ends (docs/PROTOCOL.md)
 chatclient --eval-roleplay -m provider:model --judge provider:model [--compare file]
+chatclient --eval-memory -m provider:model [--utility chat] [--no-memory] [--compare file]
 ```
+
+`--eval-memory` plays a few days of chat into a throw-away database, with memory at
+work as in the app, then asks questions whose answers are off screen by then: what
+was said yesterday, a fact the message doesn't name, a fact that changed, a detail,
+and things that never happened. Code checks the replies (no judge model), and for a
+miss says whether memory sent the answer to the model at all. Results are saved under
+`evals/` in the data folder.
 
 Settings that rarely change live in `config.toml` (`/config` shows where); most can be
 changed from inside the app with the commands above.

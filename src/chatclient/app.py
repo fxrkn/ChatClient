@@ -46,13 +46,18 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="store_true",
         help="play scripted chats with a real model and score the replies (uses -m and --judge)",
     )
+    p.add_argument(
+        "--eval-memory",
+        action="store_true",
+        help="play a few days of chat, then check what the character remembers (uses -m)",
+    )
     p.add_argument("--judge", help="model that grades --eval-roleplay replies (provider:model)")
     p.add_argument(
         "--utility",
-        help="model for memory work in --eval-roleplay (provider:model, or 'chat' for -m)",
+        help="model for memory work in the evals (provider:model, or 'chat' for -m)",
     )
-    p.add_argument("--compare", help="an earlier --eval-roleplay result file to compare with")
-    p.add_argument("--no-memory", action="store_true", help="--eval-roleplay without memory")
+    p.add_argument("--compare", help="an earlier eval result file to compare with")
+    p.add_argument("--no-memory", action="store_true", help="run an eval without memory")
     p.add_argument("--regrade", help="grade an earlier --eval-roleplay result again (--judge)")
     p.add_argument(
         "--serve",
@@ -97,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.set_key:
         return set_key(args.set_key, config, KeyStore(paths.key_file))
-    if args.eval_roleplay or args.regrade:
+    if args.eval_roleplay or args.eval_memory or args.regrade:
         return asyncio.run(eval_roleplay(args, config, paths))
 
     notes = [t("config_created", path=paths.config_file)] if created else []
@@ -194,6 +199,7 @@ async def close_app(chat: ChatService) -> None:
 async def eval_roleplay(args: argparse.Namespace, config: Config, paths: AppPaths) -> int:
     from datetime import datetime
 
+    from chatclient.evaluate_memory import run_memory_eval
     from chatclient.evaluate_roleplay import regrade, run_roleplay_eval
 
     store = Store(paths.db_file)
@@ -207,13 +213,19 @@ async def eval_roleplay(args: argparse.Namespace, config: Config, paths: AppPath
         print("error: no model; use -m provider:model", file=sys.stderr)
         return 1
     evals = paths.data_dir / "evals"
-    out = evals / f"roleplay-{datetime.now():%Y%m%d-%H%M%S}.json"
+    kind = "memory" if args.eval_memory else "roleplay"
+    out = evals / f"{kind}-{datetime.now():%Y%m%d-%H%M%S}.json"
 
     def find(name: str) -> Path:
         p = Path(name)
         return p if p.is_file() else evals / name
 
     compare = find(args.compare) if args.compare else None
+    if args.eval_memory:
+        await run_memory_eval(
+            config, chat, paths.data_dir / "models", out, compare, memory=not args.no_memory
+        )
+        return 0
     if args.regrade:
         await regrade(config, judge, find(args.regrade), out, compare)
         return 0
