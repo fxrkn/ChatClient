@@ -180,6 +180,37 @@ async def test_roleplay_eval_scores_and_compares(tmp_path, monkeypatch):
                             say=lines.append)  # fmt: skip
     assert any("(+0.0" in x or "(+0%" in x for x in lines)  # compared with the first run
 
+    # an older run without the newer scenarios: compared on the ones both played
+    old = json.loads(out.read_text(encoding="utf-8"))
+    old["replies"] = [r for r in old["replies"] if r["scenario"] == SCENARIOS[0].name]
+    older = tmp_path / "old.json"
+    older.write_text(json.dumps(old), encoding="utf-8")
+    lines.clear()
+    await run_roleplay_eval(cfg, "echo:echo", "echo:echo", tmp_path, tmp_path / "c.json", older,
+                            say=lines.append)  # fmt: skip
+    assert any("on the 1 scenarios both runs played" in x for x in lines)
+
+
+async def test_a_mature_scenario_is_played_as_mature(tmp_path, monkeypatch):
+    from chatclient.evaluate_roleplay import SCENARIOS, play
+
+    systems: list[str] = []
+
+    async def model(self, model, messages, params):
+        systems.append(messages[0].content)
+        yield StreamEvent(text="ok")
+
+    monkeypatch.setattr(EchoProvider, "stream_chat", model)
+    cfg = Config(memory=MemoryConfig(embeddings="off"))
+    cfg.models.chat = "echo:echo"
+    mature = next(sc for sc in SCENARIOS if sc.content == "mature")
+    await play(cfg, mature, tmp_path, memory=False)
+    assert systems and all("Content: mature" in s for s in systems)
+    assert "chatclient" not in str(mature.card.extra)  # the scenario itself is not changed
+    systems.clear()
+    await play(cfg, SCENARIOS[0], tmp_path, memory=False)
+    assert systems and not any("Content: mature" in s for s in systems)
+
 
 def test_cloud_tasks_ask_for_json_and_no_reasoning():
     from chatclient.providers.openai_compat import OpenAICompatProvider

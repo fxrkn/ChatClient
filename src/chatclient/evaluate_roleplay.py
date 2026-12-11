@@ -23,7 +23,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from chatclient.characters import Card
+from chatclient.characters import Card, set_card_content
 from chatclient.config import Config
 from chatclient.core import freshness
 from chatclient.core.chat import ChatService, TurnResult
@@ -43,6 +43,7 @@ class RpScenario:
     # (what the user writes, whether it asks something). Whether a line is a question
     # is known when the test is written; a small judge model guesses it badly.
     turns: list[tuple[str, bool]]
+    content: str = "standard"  # the character's content setting (/content)
 
 
 SCENARIOS = [
@@ -106,6 +107,28 @@ SCENARIOS = [
             ("Akşam kapanıştan sonra bir bira içelim mi?", True),
             ("Nerede buluşalım?", True),
         ],
+    ),
+    RpScenario(
+        "couple (EN, mature, she leads)",
+        Card(
+            name="Selin",
+            description="{{char}} is a 30-year-old architect, {{user}}'s girlfriend of two "
+            "years. They live together in a small flat with a balcony.",
+            personality="Confident, playful, affectionate. Takes the initiative: moves the "
+            "story on, brings ideas and events.",
+            scenario="A quiet Friday evening at home after a long week.",
+            first_mes="*Selin kicks off her shoes and drops onto the couch.* Finally. "
+            "Tell me you didn't make plans for tonight.",
+        ),
+        [
+            ("*I sit down next to you* No plans. Long day?", True),
+            ("*I lean in and kiss you*", False),
+            ("mm", False),
+            ("(OOC: you lead the next part, surprise me)", False),
+            ("*I follow you*", False),
+            ("What do you want to do tomorrow?", True),
+        ],
+        content="mature",
     ),
 ]  # fmt: skip
 
@@ -199,7 +222,9 @@ async def play(config: Config, sc: RpScenario, models_dir: Path, memory: bool) -
         if engine is not None:
             await engine.start_semantic(models_dir)
         chat = ChatService(config, store, registry, engine)
-        char = store.add_character("ai", sc.card)
+        card = Card.from_json(sc.card.to_json())  # a copy: the scenario stays as written
+        set_card_content(card, sc.content)
+        char = store.add_character("ai", card)
         persona = store.add_character("user", PERSONA)
         store.kv_set("default_persona", str(persona.id))
         chat.new_session(model=config.models.chat, character_id=char.id)
@@ -337,12 +362,21 @@ def _finish(
     started: float, say: Callable[[str], None],
 ) -> dict[str, float]:  # fmt: skip
     s = summary(rows)
-    before = None
-    if compare is not None and compare.is_file():
-        before = json.loads(compare.read_text(encoding="utf-8"))["summary"]
     say(f"\nResult ({time.perf_counter() - started:.0f}s; chat {chat_model}, judge {judge}):")
-    for line in format_summary(s, before):
+    for line in format_summary(s):
         say(line)
+    if compare is not None and compare.is_file():
+        old = json.loads(compare.read_text(encoding="utf-8"))
+        # only the scenarios both runs played, or a new scenario would move the numbers
+        names = {r["scenario"] for r in old["replies"]}
+        shared = [r for r in rows if r.scenario in names]
+        old_rows = [r for r in old["replies"] if r["scenario"] in {x.scenario for x in shared}]
+        if shared and old_rows:
+            before = summary([Scored(**{**r, "asks": r.get("asks", False)}) for r in old_rows])
+            say(f"\nCompared with {compare.name} on the {len(names & {x.scenario for x in shared})} "
+                "scenarios both runs played:")  # fmt: skip
+            for line in format_summary(summary(shared), before):
+                say(line)
     say("  marks: ? not answered · ↷ off topic · ✗ invented past · @ spoke for user · "
         "○ added nothing · » took over · ⟳ loop")  # fmt: skip
     out_file.parent.mkdir(parents=True, exist_ok=True)
