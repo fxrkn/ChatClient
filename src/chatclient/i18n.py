@@ -602,6 +602,21 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "Usage: /ooc <message>   e.g. /ooc slow the story down a bit",
         "tr": "Kullanım: /ooc <mesaj>   örn. /ooc hikâyeyi biraz yavaşlat",
     },
+    "note_none": {
+        "en": "No note. /note <text> adds one, sent with every message of this chat, "
+        "e.g. /note Ali leads the story for now",
+        "tr": "Not yok. /note <metin> ekler; bu sohbetteki her mesajla birlikte gider, "
+        "örn. /note hikâyeyi şimdilik Ali yönlendiriyor",
+    },
+    "note_show": {
+        "en": "Note: {note}   (/note off clears it)",
+        "tr": "Not: {note}   (/note off siler)",
+    },
+    "note_set": {
+        "en": "Note saved: it goes with every message of this chat until /note off.",
+        "tr": "Not kaydedildi: /note off diyene kadar bu sohbetteki her mesajla gider.",
+    },
+    "note_cleared": {"en": "Note cleared.", "tr": "Not silindi."},
     "copied": {"en": "Copied to the clipboard.", "tr": "Panoya kopyalandı."},
     "copied_terminal": {
         "en": "Sent to the clipboard via the terminal (if nothing was copied, your terminal doesn't support it).",
@@ -839,6 +854,7 @@ COMMAND_DOCS: tuple[CommandDoc, ...] = (
     CommandDoc("/next", "", "next version of the last reply (Alt+→)", "son yanıtın sonraki sürümü (Alt+→)"),
     CommandDoc("/undo", "", "remove the last exchange", "son karşılıklı mesajları geri al"),
     CommandDoc("/ooc", "<message>", "talk to the AI out of character", "karakter dışı (OOC) konuş", "<mesaj>"),
+    CommandDoc("/note", "[text|off]", "a note of yours sent with every message of this chat (e.g. who leads the story)", "bu sohbetteki her mesajla giden notun (örn. hikâyeyi kim yönlendirsin)", "[metin|off]"),
     CommandDoc("/copy", "", "copy the last reply (/copy all: the whole chat)", "son yanıtı kopyala (/copy all: tüm sohbet)"),
     CommandDoc("/export", "", "save the chat as md, html, txt or jsonl (jsonl: re-importable)", "sohbeti md, html, txt ya da jsonl olarak kaydet (jsonl: geri yüklenebilir)"),
     CommandDoc("/import", "<file>", "import a character (.zip/.json/.png), a persona or a chat (.jsonl)", "karakter (.zip/.json/.png), persona ya da sohbet (.jsonl) içe aktar", "<dosya>"),

@@ -76,6 +76,21 @@ class ToolCommands:
         message = f"(OOC: {text.strip()})"
         await self.reply(lambda r: self.chat.send(message, r))
 
+    # ── /note ───────────────────────────────────────────────────────────────
+
+    def note_command(self: Repl, arg: str) -> None:
+        """Your own line, sent next to every message of this chat until you clear it."""
+        arg = arg.strip()
+        if not arg:
+            note = self.chat.note()
+            self.info(self.t("note_show", note=note) if note else self.t("note_none"))
+        elif arg.lower() in ("off", "clear", "reset", "kapat", "sil"):
+            self.chat.set_note(None)
+            self.info(self.t("note_cleared"))
+        else:
+            self.chat.set_note(arg)
+            self.info(self.t("note_set"))
+
     # ── /copy ───────────────────────────────────────────────────────────────
 
     def copy_command(self: Repl, arg: str) -> None:

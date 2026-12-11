@@ -15,7 +15,7 @@ from chatclient.providers.echo import EchoProvider
 from chatclient.providers.registry import ProviderRegistry, parse_model_ref
 from chatclient.timeutil import to_iso, utcnow
 
-BACKGROUND = "[Background, not written by Ali:"
+BACKGROUND = "[Background, not part of Ali's message:"
 
 
 @pytest.fixture
@@ -146,6 +146,35 @@ async def test_prompt_shows_what_was_sent_in_this_chat_only(env):
     assert chat.last_prompt() == []  # never shown in another chat
     chat.open_session(first)
     assert chat.last_prompt() == calls[-1]
+
+
+async def test_the_users_note_goes_with_every_message_until_cleared(env):
+    from chatclient.core.chat import ChatError
+
+    chat, _engine, calls = env
+    assert chat.note() == ""
+    assert chat.set_note("  Ali leads   the story for now ") == "Ali leads the story for now"
+    await say(chat, "hello")
+    last = calls[-1][-1].content
+    assert last.startswith(BACKGROUND) and last.endswith("\n\nhello")  # the message untouched
+    assert "Ali's note: Ali leads the story for now" in last
+    assert "Ali leads" not in calls[-1][0].content  # next to the message, not in the system
+    await say(chat, "and now?")
+    assert "Ali's note:" in calls[-1][-1].content  # every message, not once
+    assert "Ali's note:" not in calls[-1][-3].content  # earlier messages stay as they were
+
+    first = chat.require_session().id
+    chat.new_session(model="echo:echo", character_id=chat.character().id)
+    assert chat.note() == ""  # a note belongs to one chat
+    chat.open_session(first)
+    assert chat.note() == "Ali leads the story for now"  # kept with the session
+    assert chat.gen_params().temperature == chat.config.generation.temperature  # not a param
+
+    with pytest.raises(ChatError):
+        chat.set_note("x" * 301)
+    assert chat.set_note(None) == ""
+    await say(chat, "hi")
+    assert "note:" not in calls[-1][-1].content
 
 
 async def test_a_private_chat_gets_no_memory(env):

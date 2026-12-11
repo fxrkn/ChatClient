@@ -159,6 +159,15 @@ async def test_one_reply_per_send_and_the_prompt_can_be_read(client, chat, monke
     assert sent[0]["role"] == "system" and sent[-1] == {"role": "user", "content": "b"}
 
 
+async def test_the_note_is_set_and_shown_with_the_session(client):
+    assert (await client.call("session.get"))["result"]["note"] == ""
+    got = await client.call("note.set", text="Sam leads the story")
+    assert got["result"] == {"note": "Sam leads the story"}
+    assert (await client.call("session.get"))["result"]["note"] == "Sam leads the story"
+    assert (await client.call("note.set", text=""))["result"] == {"note": ""}
+    assert "error" in await client.call("note.set", text="x" * 301)
+
+
 async def test_panel_without_a_character(client):
     got = (await client.call("panel"))["result"]
     assert got["name"] is None and got["age"] is None and got["picture"] is None

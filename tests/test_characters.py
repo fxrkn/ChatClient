@@ -116,7 +116,7 @@ def test_background_goes_on_newest_user_turn_only(store):
     )
     assert ctx.messages[1].content == "first"
     assert ctx.messages[-1].content == (
-        "[Background, not written by Mira:\nIt rained all week.]\n\nsecond"
+        "[Background, not part of Mira's message:\nIt rained all week.]\n\nsecond"
     )
     # the stored message is untouched
     assert store.get_message(c.id).content == "second"

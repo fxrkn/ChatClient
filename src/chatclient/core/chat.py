@@ -56,6 +56,8 @@ DEFAULT_PERSONA_KEY = "default_persona"
 REMOVED_BUILTINS_KEY = "removed_builtin_characters"
 CONTENT_KEY = "content_mode"
 CONTENT_MODES = ("standard", "mature")
+NOTE_KEY = "note"  # in the session's params, next to context_tokens
+NOTE_LIMIT = 300
 
 CONTINUE_NOTE = (
     "[Continue your previous reply exactly where it stopped. Do not repeat or summarise "
@@ -371,6 +373,25 @@ class ChatService:
         self.store.update_session(self.require_session().id, system_prompt=text or None)
         self.refresh()
 
+    def note(self) -> str:
+        """The user's note for this chat (/note), or ""."""
+        return str(self.require_session().params.get(NOTE_KEY) or "")
+
+    def set_note(self, text: str | None) -> str:
+        """Set (or with empty text clear) the note sent next to every message of this chat
+        until it is cleared. Kept with the session, so it is saved in the chat file."""
+        text = " ".join((text or "").split())
+        if len(text) > NOTE_LIMIT:
+            raise ChatError(f"a note can be at most {NOTE_LIMIT} characters ({len(text)} now)")
+        params = dict(self.require_session().params)
+        if text:
+            params[NOTE_KEY] = text
+        else:
+            params.pop(NOTE_KEY, None)
+        self.store.update_session(self.require_session().id, params=params)
+        self.refresh()
+        return text
+
     def set_param(self, name: str, raw: str) -> Any:
         """Set (or with raw 'reset' clear) a per-session parameter. Returns the parsed value."""
         if name not in PARAM_TYPES:
@@ -604,6 +625,8 @@ class ChatService:
         if last.role == "user":
             if gap := self._time_gap_note(last):
                 background.append(gap)
+            if note := self.note():
+                background.append(f"{self.user_name()}'s note: {note}")
             if line := self.reminder(ref):
                 background.append(line)
         return build_context(

@@ -104,6 +104,7 @@ model can't manage it); worth telling the user once, with `error`.
 | `model.set` | `model` (`provider:model`) | `{model}` |
 | `content.set` | `mode` (`standard` / `mature`) | `{mode, scope}` — `scope`: `character` or `default` |
 | `private.set` | `on` (bool) | session |
+| `note.set` | `text` (empty clears it) | `{note}` — the user's note, sent with every message of this session until cleared (`/note`); at most 300 characters |
 | `prompt.last` | — | `{messages: [{role, content}]}` — exactly what the model was sent for the latest reply in this session (empty in another session) |
 | `draft` | `text` | `{}` — does nothing any more (sending never waits for memory); kept so older clients keep working |
 
@@ -113,10 +114,10 @@ A session:
 {"id": 5, "uuid": "…", "title": "Lena", "model": "ollama:x", "private": false,
  "created_at": "…", "updated_at": "…",
  "character": {"id": 10, "name": "Lena"}, "persona": {"id": 9, "name": "Sam"},
- "content": "mature"}
+ "content": "mature", "note": ""}
 ```
 
-(`content` only on the current session.)
+(`content` and `note` only on the current session.)
 
 ## Side panel
 

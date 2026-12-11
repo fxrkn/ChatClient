@@ -61,6 +61,7 @@ Actions written between asterisks (`*smiles*`) are shown in their own style.
 | `/edit` | change your last message and get a new reply (`/edit reply`: fix the character's reply by hand) |
 | `/undo` | take back the last exchange |
 | `/ooc <message>` | talk to the AI out of character (about the story, not in it) |
+| `/note [text\|off]` | your own note, sent with every message of this chat until `/note off`, e.g. `/note Ali leads the story for now` or `/note Mira takes the lead` (at most 300 characters; `/note` shows it) |
 
 Nothing is rewritten behind your back: when a reply misses (the model declined, or it
 repeats itself), `/regen` writes a new one, with another model if you like; the earlier

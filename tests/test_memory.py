@@ -217,7 +217,7 @@ async def test_recall_brings_related_memories_as_background(mem):
     await drain(chat.send("Deniz fenerinde bulduğumuz harita nerede?", r))
     assert len(calls) == 1  # no model before the reply
     last = r.context.messages[-1].content
-    assert last.startswith("[Background, not written by Ali:\nAda remembers:")
+    assert last.startswith("[Background, not part of Ali's message:\nAda remembers:")
     assert f"({yesterday} · Deniz Feneri) Ali deniz fenerinde mühürlü bir harita buldu." in last
     assert "Eski liman" not in last and "meraklı" not in last  # the scene is not sent
     assert r.recalled == 1

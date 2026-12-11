@@ -56,9 +56,9 @@ def with_background(user_text: str, background: str, user_name: str = "the user"
     """Put ``background`` in front of the newest user turn.
 
     Sent inside the user turn (not as a mid-history system message) because many local
-    chat templates reject system messages there. Marked as not written by the user, so
-    the reply doesn't answer it as if they had said it."""
-    return f"[Background, not written by {user_name}:\n{background.strip()}]\n\n{user_text}"
+    chat templates reject system messages there. Marked as not part of the user's
+    message, so the reply doesn't answer it as if they had said it in the story."""
+    return f"[Background, not part of {user_name}'s message:\n{background.strip()}]\n\n{user_text}"
 
 
 def build_context(

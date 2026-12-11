@@ -86,6 +86,7 @@ class Server:
             "model.set": self.model_set,
             "content.set": self.content_set,
             "private.set": self.private_set,
+            "note.set": self.note_set,
             "draft": self.draft,
             "prompt.last": self.last_prompt,
             "panel": self.panel,
@@ -290,6 +291,7 @@ class Server:
         }  # fmt: skip
         if current:
             info["content"] = self.chat.content_mode()
+            info["note"] = self.chat.note()
         return info
 
     async def hello(self, p: dict[str, Any]) -> Any:
@@ -356,6 +358,9 @@ class Server:
     async def private_set(self, p: dict[str, Any]) -> Any:
         self.chat.set_private(bool(p["on"]))
         return self.session_info()
+
+    async def note_set(self, p: dict[str, Any]) -> Any:
+        return {"note": self.chat.set_note(str(p.get("text") or ""))}
 
     async def draft(self, p: dict[str, Any]) -> Any:
         """Kept for older clients: nothing to prepare any more (sending never waits for

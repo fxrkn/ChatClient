@@ -133,6 +133,13 @@ async def test_the_cards_own_note(make):
     check("character_card_note", sent[-1])
 
 
+async def test_the_users_note(make):
+    chat, _, sent = make(local=True)
+    chat.set_note("Mira takes the lead in this scene.")
+    await say(chat, "So, what now?")
+    check("user_note", sent[-1])
+
+
 async def test_a_remembered_memory(make):
     chat, engine, sent = make(local=True, memory=True)
     scope = engine.scope(chat.require_session())

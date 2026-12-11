@@ -855,6 +855,8 @@ class Repl(
                 await self.reply(self.chat.continue_reply)
             case "/ooc":
                 await self.ooc_command(arg)
+            case "/note":
+                self.note_command(arg)
             case "/copy":
                 self.copy_command(arg)
             case "/export":
