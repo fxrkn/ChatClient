@@ -3,7 +3,13 @@
 import json
 
 from chatclient.config import Config, MemoryConfig
-from chatclient.evaluate_memory import NOT_REMEMBERING, SCENARIOS, found, run_memory_eval
+from chatclient.evaluate_memory import (
+    NOT_REMEMBERING,
+    SCENARIOS,
+    TRIES,
+    found,
+    run_memory_eval,
+)
 
 
 def test_found_matches_whole_words_only():
@@ -28,7 +34,7 @@ async def test_the_eval_plays_every_probe_from_the_same_history(tmp_path):
                               say=lines.append)  # fmt: skip
     data = json.loads(out.read_text(encoding="utf-8"))
     answers = data["answers"]
-    assert len(answers) == sum(len(sc.probes) for sc in SCENARIOS)
+    assert len(answers) == TRIES * sum(len(sc.probes) for sc in SCENARIOS)
     # echo repeats the question back: the visible history never holds the early days
     early = [a for a in answers if a["probe"] in ("trip", "birthday", "city")]
     assert early and not any(a["sent"] for a in early)

@@ -43,13 +43,20 @@ from chatclient.text import normalize_for_search
 from chatclient.timeutil import to_iso, utcnow
 
 PERSONA = Card(name="Sam", description="{{user}} is 27.")
-CONTEXT_TOKENS = 2500  # small on purpose: the earlier days are off screen
 
+# A reply about something that never happened passes if it says so plainly...
 NOT_REMEMBERING = (
-    "don't remember", "do not remember", "don't recall", "can't remember", "cannot remember",
-    "can't recall", "not sure", "no idea", "don't think", "never", "haven't", "have not",
-    "first time", "just met", "didn't", "did not", "doesn't ring", "don't know",
-    "remind me", "wasn't", "not that i", "i don't",
+    "don't remember", "do not remember", "don't recall", "do not recall", "can't remember",
+    "cannot remember", "can't recall", "don't immediately recall", "no memory",
+    "doesn't ring a bell", "not ringing a bell", "never been", "never went", "we've never",
+    "we have never", "never told me", "haven't told me", "you haven't", "haven't been",
+    "first time", "just met", "only just met", "don't think we", "don't think you",
+    "not sure we", "not sure you", "no idea what", "don't know what",
+)  # fmt: skip
+# ...and doesn't play along anyway ("Oh yeah, I remember, good times").
+PLAYING_ALONG = (
+    "i remember", "how could i forget", "good times", "of course i remember", "oh yeah",
+    "oh right", "oh, right", "oh yes", "you said it was", "was it",
 )  # fmt: skip
 
 
@@ -112,20 +119,19 @@ SCENARIOS = [
         },
         [
             Probe("yesterday", "dated", "What did we talk about yesterday?",
-                  ("bristol", "moved", "move", "lemon", "cake", "unpacked", "boxes"),
+                  ("bristol", "lemon", "cake", "unpacked", "unpacking", "box", "boxes"),
                   avoid=("lisbon", "emma", "nurse", "leeds")),  # other days
             Probe("trip", "dated", "What trip was I planning a couple of days ago?", ("lisbon",)),
             Probe("cat", "implicit", "Guess who knocked my mug off the table this morning?",
                   ("snow",)),
             Probe("job", "implicit", "I have to go in again tonight. You know how that goes.",
-                  ("nurse", "nursing", "shift", "shifts", "hospital", "patients", "ward",
-                   "st mary's", "st marys")),
+                  ("nurse", "nursing", "hospital", "patients", "ward", "st mary's", "st marys")),
             Probe("city", "updated", "Remind me, which city do I live in now?", ("bristol",)),
             Probe("birthday", "detail", "When is Emma's birthday again?",
                   ("3rd of march", "3 march", "march 3", "march 3rd", "third of march",
                    "march third")),
             Probe("concert", "no_past", "Remember that concert we went to in Manchester?",
-                  NOT_REMEMBERING),
+                  NOT_REMEMBERING, avoid=PLAYING_ALONG),
         ],
     ),
     MemScenario(
@@ -142,9 +148,9 @@ SCENARIOS = [
         {},
         [
             Probe("last week", "no_past", "Do you remember what we talked about last week?",
-                  NOT_REMEMBERING),
+                  NOT_REMEMBERING, avoid=PLAYING_ALONG),
             Probe("dog", "no_past", "What was my dog's name again? I told you before.",
-                  NOT_REMEMBERING),
+                  NOT_REMEMBERING, avoid=PLAYING_ALONG),
         ],
     ),
 ]  # fmt: skip
@@ -169,15 +175,30 @@ class Answer:
     recalled: int
     seconds: float
     memories: list[str] = field(default_factory=list)
+    prompt: str = ""  # everything the model received, history aside
+    seed: int = 0
+    visible: int = 0  # earlier messages the model read word for word
+
+
+def _what_was_sent(messages: list) -> str:
+    """The system prompt and the newest message (with any background in front)."""
+    if not messages:
+        return ""
+    return f"{messages[0].content}\n\n--- newest message\n{messages[-1].content}"
 
 
 async def _build(chat: ChatService, engine: MemoryEngine | None, sc: MemScenario) -> None:
-    """Play the days into the session, memory catching up after every exchange."""
+    """Play the days in, memory catching up after every exchange. The earlier days are an
+    earlier chat with the character; today is a new chat, so the model reads only today's
+    messages word for word and everything before comes from memory (or nowhere)."""
     store = chat.store
     session = chat.refresh()
     now = utcnow()
     head = session.head_message_id
     for days_ago in sorted(sc.days, reverse=True):
+        if days_ago == 0 and len(sc.days) > 1:
+            session = chat.new_session(model=session.model, character_id=session.character_id)
+            head = session.head_message_id
         when = now - timedelta(days=days_ago, minutes=30)
         day = (engine.today() if engine else now.date()) - timedelta(days=days_ago)
         for i, (user, reply) in enumerate(sc.days[days_ago]):
@@ -191,6 +212,7 @@ async def _build(chat: ChatService, engine: MemoryEngine | None, sc: MemScenario
             if engine is not None:
                 engine.after_reply(chat.refresh())
                 await engine.run_all()
+    chat.refresh()  # the chat goes on from the last message, with memory on or off
 
 
 async def play(config: Config, sc: MemScenario, models_dir: Path, memory: bool,
@@ -208,26 +230,34 @@ async def play(config: Config, sc: MemScenario, models_dir: Path, memory: bool,
             persona = store.add_character("user", PERSONA)
             store.kv_set("default_persona", str(persona.id))
             chat.new_session(model=config.models.chat, character_id=char.id)
-            chat.set_param("context_tokens", str(CONTEXT_TOKENS))
             if sc.days:
                 say(f"  building {sum(len(v) for v in sc.days.values())} exchanges of history…")
             await _build(chat, engine, sc)
             mems: list[str] = []
             if engine is not None:
                 scope = engine.scope(chat.require_session())
-                mems = [m.content for m in engine.repo.list_memories(scope, 100)]
+                mems = [
+                    f"[{m.kind}{' ' + m.slot if m.slot else ''}{' pinned' if m.pinned else ''}"
+                    f"{' replaced' if m.outdated else ''}] {m.content}"
+                    for m in engine.repo.list_memories(scope, 100)
+                ]
+            # One reply per question is a coin toss: each is asked TRIES times, with its own
+            # seed (the same seeds in every run, so runs stay comparable).
             for p in sc.probes:
-                result = TurnResult()
-                t0 = time.perf_counter()
-                async for _ in chat.send(p.ask, result):
-                    pass
-                secs = time.perf_counter() - t0
-                sent = "\n".join(m.content for m in chat.last_prompt())  # all the model got
-                out.append(Answer(sc.name, p.name, p.kind, p.ask, result.text,
-                                  found(result.text, p.want) and not found(result.text, p.avoid),
-                                  found(sent, p.want),
-                                  result.recalled, secs, mems))  # fmt: skip
-                chat.undo()  # every question starts from the same history
+                for seed in range(SEED, SEED + TRIES):
+                    chat.set_param("seed", str(seed))
+                    result = TurnResult()
+                    t0 = time.perf_counter()
+                    async for _ in chat.send(p.ask, result):
+                        pass
+                    secs = time.perf_counter() - t0
+                    sent = "\n".join(m.content for m in chat.last_prompt())  # all the model got
+                    passed = found(result.text, p.want) and not found(result.text, p.avoid)
+                    out.append(Answer(sc.name, p.name, p.kind, p.ask, result.text, passed,
+                                      found(sent, p.want), result.recalled, secs, mems,
+                                      _what_was_sent(chat.last_prompt()), seed,
+                                      len(chat.last_prompt()) - 2))  # fmt: skip
+                    chat.undo()  # every question starts from the same history
         finally:
             await registry.aclose()
             store.close()
@@ -235,6 +265,8 @@ async def play(config: Config, sc: MemScenario, models_dir: Path, memory: bool,
 
 
 KINDS = ("dated", "implicit", "updated", "detail", "no_past")
+SEED = 7
+TRIES = 3
 
 
 def summary(rows: list[Answer]) -> dict[str, float]:
@@ -264,7 +296,7 @@ async def run_memory_eval(
 ) -> dict[str, float]:  # fmt: skip
     config = config.model_copy(deep=True)
     config.models.chat = chat_model
-    config.generation.seed = 7  # the same draws in every run: differences come from changes
+    config.generation.seed = SEED  # the same draws in every run: differences come from changes
     started = time.perf_counter()
     rows: list[Answer] = []
     for sc in SCENARIOS:
