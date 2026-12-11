@@ -571,6 +571,8 @@ class Repl(
                     or not self.can_fallback(e, ref.model)
                     or len(tried) >= self.MAX_FALLBACKS
                 ):
+                    if ref is not None and not tried and self.free_model_is_busy(e, ref.model):
+                        self.info(self.t("free_busy_hint"))  # switching is the user's choice
                     raise
                 self.error(str(e).split("\n")[0])
                 tried.add(ref.model)
@@ -582,12 +584,17 @@ class Repl(
                 self.warn(self.t("free_switch", old=ref.model, new=nxt))
                 start = self.chat.regenerate  # the user message is already saved
 
-    def can_fallback(self, e: ProviderError, model: str) -> bool:
-        if not self.chat.config.models.free_fallback or not is_free_model(model):
+    def free_model_is_busy(self, e: ProviderError, model: str) -> bool:
+        if not is_free_model(model):
             return False
         if self.last_result is not None and self.last_result.text:
             return False  # part of a reply was already shown
         return e.retryable or e.status in (402, 404)
+
+    def can_fallback(self, e: ProviderError, model: str) -> bool:
+        """Only with [models] free_fallback = true: another model mid-chat changes the
+        character's voice, so by default that is the user's choice (/free, /model)."""
+        return self.chat.config.models.free_fallback and self.free_model_is_busy(e, model)
 
     async def next_free_model(self, provider_name: str, exclude: set[str]) -> str | None:
         cached = [m for m in load_working(self.chat.store, provider_name) if m not in exclude]

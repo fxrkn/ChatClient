@@ -121,7 +121,21 @@ def test_working_cache_roundtrip(store):
 
 
 @respx.mock
-async def test_busy_free_model_falls_back_automatically(or_chat, tmp_path, capsys):
+async def test_a_busy_free_model_is_not_swapped_by_default(or_chat, tmp_path, capsys):
+    assert or_chat.config.models.free_fallback is False
+    calls: list[str] = []
+    respx.get(f"{BASE}/models").mock(return_value=httpx.Response(200, json=MODELS))
+    respx.post(f"{BASE}/chat/completions").mock(side_effect=handler({"new/b:free"}, calls))
+    await run_keys(or_chat, tmp_path, "merhaba\r/quit\r")
+    out = capsys.readouterr().out
+    assert "HTTP 429" in out and "/free finds one that works now" in out
+    assert or_chat.require_session().model == "openrouter:busy/a:free"  # the user's choice
+    assert calls == ["busy/a:free"]  # nothing else was tried
+
+
+@respx.mock
+async def test_busy_free_model_falls_back_when_asked_to(or_chat, tmp_path, capsys):
+    or_chat.config.models.free_fallback = True
     calls: list[str] = []
     respx.get(f"{BASE}/models").mock(return_value=httpx.Response(200, json=MODELS))
     respx.post(f"{BASE}/chat/completions").mock(side_effect=handler({"new/b:free"}, calls))

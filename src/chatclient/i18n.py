@@ -573,6 +573,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "⟳ {old} is busy → switching to {new}",
         "tr": "⟳ {old} meşgul → {new} modeline geçiliyor",
     },
+    "free_busy_hint": {
+        "en": "This free model is busy. /free finds one that works now, then /regen.",
+        "tr": "Bu ücretsiz model meşgul. /free şu an çalışan birini bulur, sonra /regen.",
+    },
     "free_none": {
         "en": "No working free model found right now. Try again later or use /free all.",
         "tr": "Şu an çalışan ücretsiz model bulunamadı. Biraz sonra tekrar deneyin ya da /free all.",

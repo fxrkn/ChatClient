@@ -79,7 +79,9 @@ class ContextConfig(_Strict):
 class ModelsConfig(_Strict):
     chat: str = ""  # "provider:model"; empty = last used, else auto-detect
     utility: str = ""  # used later for summaries / memory extraction
-    free_fallback: bool = True  # if a free OpenRouter model is busy, switch to another one
+    # if a free OpenRouter model is busy, switch to another one. Off by default: another
+    # model mid-chat changes the character's voice without the user choosing it
+    free_fallback: bool = False
 
 
 class UIConfig(_Strict):
@@ -236,7 +238,7 @@ typing_indicator = true  # "<name> is typing… 2.1s" while waiting
 [models]
 chat = ""                # empty = last used model, otherwise auto-detect a local server
 utility = ""             # model for background memory work; empty = the chat model
-free_fallback = true     # a busy free OpenRouter model is swapped for a working one (see /free)
+free_fallback = false    # true: a busy free OpenRouter model is swapped for a working one (see /free)
 
 [generation]             # unset = the model's own settings; override per session with /set
 # temperature = 0.8
