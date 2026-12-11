@@ -3,7 +3,9 @@
 Background pipeline (after replies, paused while a reply streams):
   0. index        every message/memory/summary → a vector            (local, no LLM)
   1. memory_pass  facts with stable keys, events, scene; conflicts      (utility LLM)
-  2. segment/day/synopsis summaries, reflection insights               (utility LLM)
+  2. segment/day/synopsis summaries                                     (utility LLM)
+
+Memory records what happened and what is true; it draws no conclusions of its own.
 
 Per turn (code only, milliseconds; no model call, so a reply never waits for memory):
   candidates  meaning + fuzzy text + names, over memories, raw old messages and
@@ -50,13 +52,11 @@ SCENE_FACTS = ("location", "time", "relationship")  # kept when a memory pass fo
 STRUGGLING_AFTER = 3  # failed memory jobs in a row before the user is told
 LAST_OK_KEY = "memory_last_ok"  # when a memory job last succeeded
 CURSOR_KEY = "memory_cursor:{session}"
-REFLECT_KEY = "reflect_cursor:{scope}"
 MAX_ATTEMPTS = 3
 MAX_PASS_MESSAGES = 30  # a long backlog is condensed from its most recent part
 MAX_LINE_CHARS = 1200  # very long messages are shortened in prompts
 QUOTE_CHARS = 240  # raw-message quotes in prompts
 INDEX_BATCH = 64
-REFLECT_EVERY = 12  # new memories before an insight pass
 CANDIDATES = {"memory": 12, "quote": 8, "day": 3}  # searched (and shown by /recall)
 PICK = {"memory": 5, "quote": 2, "day": 1}  # of those, what goes into a turn
 # Semantic hits must be close in absolute terms and relative to the best hit; without a
@@ -266,12 +266,6 @@ class MemoryEngine:
         ):
             if day not in have_days and self.repo.enqueue(session.id, "day", {"day": day}):
                 queued.append("day")
-        scope = self.scope(session)
-        reflect_key = REFLECT_KEY.format(scope=f"{scope.session_id}:{scope.character_id}")
-        newest = self.repo.list_memories(scope, 1)
-        due = bool(newest) and newest[0].id - self._kv_int(reflect_key) >= REFLECT_EVERY
-        if due and self.repo.enqueue(session.id, "reflect"):
-            queued.append("reflect")
         return queued
 
     # ── running jobs ────────────────────────────────────────────────────────
@@ -350,8 +344,7 @@ class MemoryEngine:
             await self._synopsis(session, ref)
         elif job.kind == "day":
             await self._day(session, ref, str(job.payload.get("day", "")))
-        elif job.kind == "reflect":
-            await self._reflect(session, ref)
+        # other kinds (e.g. "reflect", queued by older versions) are finished as done
 
     async def _index(self) -> None:
         """Stage 0: vectors for everything new (local model, no LLM)."""
@@ -514,27 +507,6 @@ class MemoryEngine:
             raise ValueError("empty day summary")
         self.repo.add_summary(session.id, "day", text, day=day)
 
-    async def _reflect(self, session: Session, ref: ModelRef) -> None:
-        """Stage 2: insights beyond single facts ("Ali goes quiet when he's tired")."""
-        scope = self.scope(session)
-        recent = [
-            m for m in self.repo.list_memories(scope, 30) if not m.outdated and m.kind != "insight"
-        ]
-        if len(recent) < 5:
-            return
-        char, user = self.names(session)
-        text = await self._complete(
-            ref, tasks.reflect_prompt(char, user, [m.content for m in recent])
-        )
-        for line in text.splitlines():
-            insight = line.strip(" -•*\t")
-            if len(insight) > 12 and self.repo.find_duplicate(scope, insight) is None:
-                self.repo.add_memory(
-                    scope, insight, kind="insight", importance=0.7, day=self.today().isoformat()
-                )
-        key = REFLECT_KEY.format(scope=f"{scope.session_id}:{scope.character_id}")
-        self.store.kv_set(key, str(recent[0].id))
-
     # ── candidates (code, every turn, milliseconds) ─────────────────────────
 
     async def candidates(
@@ -586,8 +558,8 @@ class MemoryEngine:
         memories = []
         for mid in _fuse(mlists):
             m = self.repo.get_memory(mid)
-            if m is None or m.outdated:
-                continue
+            if m is None or m.outdated or m.kind == "insight":
+                continue  # insights (older versions) are guesses: only recalled if pinned
             src = m.source_message_id
             if (
                 m.session_id == session.id

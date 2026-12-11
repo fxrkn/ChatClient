@@ -54,8 +54,6 @@ def scripted_model(script, calls):
             text = json.dumps({"contradict": not same_moment})
         elif "Return ONLY a JSON object" in prompt:
             text = json.dumps(script.pop(0) if script else {"memories": []}, ensure_ascii=False)
-        elif "what has" in prompt and "learned" in prompt:
-            text = "Ali üzgün olduğunda kısa yazıyor.\nAli kedisine çok bağlı."
         else:
             text = "Tamam."
         yield StreamEvent(text=text)
@@ -234,20 +232,26 @@ async def test_same_value_is_a_duplicate_not_a_conflict(setup):
     assert engine.repo.count_memories(engine.scope(chat.require_session())) == 1
 
 
-# ── stage 2: reflection ──────────────────────────────────────────────────────
+# ── memory draws no conclusions of its own ───────────────────────────────────
 
 
-async def test_reflection_adds_insights(setup):
-    chat, engine, _script, _calls = setup
+async def test_no_insights_are_made_and_old_ones_are_not_recalled(setup):
+    chat, engine, _script, calls = setup
     scope = engine.scope(chat.require_session())
     for i in range(12):
         engine.repo.add_memory(scope, f"Ali ile ilgili ayrı bir bilgi numara {i} burada.")
     await say(chat, "selam")
     await engine.run_all()
-    insights = sorted(
-        m.content for m in engine.repo.list_memories(scope, 50) if m.kind == "insight"
-    )
-    assert insights == ["Ali kedisine çok bağlı.", "Ali üzgün olduğunda kısa yazıyor."]
+    assert not any(m.kind == "insight" for m in engine.repo.list_memories(scope, 50))
+    assert not any("learned about" in c for c in calls)  # no model was asked for one
+
+    # one made by an older version: a guess about the user, kept but not sent
+    old = engine.repo.add_memory(scope, "Ali kedisine çok bağlı.", kind="insight")
+    await say(chat, "kedisine bağlı mı Ali")
+    assert "kedisine çok bağlı" not in chat.last_prompt()[-1].content
+    engine.repo.set_pinned(old.id, True)  # pinned by the user: their choice
+    await say(chat, "kedisine bağlı mı Ali")
+    assert "kedisine çok bağlı" in chat.last_prompt()[-1].content
 
 
 # ── /memory status shows the semantic state ──────────────────────────────────

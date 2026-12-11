@@ -32,7 +32,7 @@ def _unindexed_where(owner_type: str) -> str:
     return sql
 
 
-JOB_PRIORITY = {"index": 0, "memory_pass": 1, "segment": 2, "day": 2, "synopsis": 3, "reflect": 4}
+JOB_PRIORITY = {"index": 0, "memory_pass": 1, "segment": 2, "day": 2, "synopsis": 3}
 
 
 @dataclass

@@ -326,16 +326,6 @@ Newer parts:
     return [ChatMessage("system", SYSTEM), ChatMessage("user", task)]
 
 
-def reflect_prompt(char: str, user: str, memories: Sequence[str]) -> list[ChatMessage]:
-    listed = "\n".join(f"- {m}" for m in memories)
-    task = f"""From these memories, what has {char} learned about {user} and about their
-relationship? Give 1-3 short insights that go beyond the single facts (patterns, feelings,
-what {user} cares about, how {user} reacts to things). One per line, no numbering, no preface.
-
-{listed}"""
-    return [ChatMessage("system", SYSTEM), ChatMessage("user", task)]
-
-
 def day_prompt(
     char: str, user: str, day: str, lines: Sequence[tuple[str, str, str]]
 ) -> list[ChatMessage]:
