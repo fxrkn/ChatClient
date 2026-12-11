@@ -155,6 +155,9 @@ class ToolCommands:
         }
         if what.lower() in folders:
             target = folders[what.lower()]
+        elif what.lower() == "character" and self.chat.character() is not None:
+            char = self.chat.character()  # the documented "/open character": the current one
+            target = root if lib is None else lib.folder(char)
         else:
             char = self.require_char(what) if what else self.chat.character()
             target = root if char is None or lib is None else lib.folder(char)
