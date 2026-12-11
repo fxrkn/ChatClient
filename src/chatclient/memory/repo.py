@@ -168,7 +168,7 @@ def shares_a_word_start(query: str, doc: str) -> bool:
 
     Word endings vary (suffixes, plurals, tenses) while beginnings carry the meaning,
     so a hit must share at least 2 of the first 4 letter-triples of a query word:
-    "haritayı" ~ "harita", "kedimin" ~ "kedisinin", but "hatırlıyor" ≁ "çalışıyor"
+    "lighthouses" ~ "lighthouse", "painted" ~ "painting", but "running" ≁ "singing"
     (they only share their ending). Generic: no word lists, no language rules."""
     doc_grams = {g for w in _WORD.findall(search_text(doc)) for g in _grams(w)}
     for word in _WORD.findall(search_text(query)):
@@ -181,8 +181,8 @@ def shares_a_word_start(query: str, doc: str) -> bool:
 def trigram_query(text: str, limit: int = 64) -> str | None:
     """A fuzzy full-text query: every 3-letter piece of every word, OR-ed together.
 
-    Ranking (bm25) does the rest: a stored "harita" shares har/ari/rit/ita with the
-    query word "haritayı", so it ranks high, while pieces common to many texts count
+    Ranking (bm25) does the rest: a stored "lighthouse" shares lig/igh/ght/… with the
+    query word "lighthouses", so it ranks high, while pieces common to many texts count
     for little. Works the same for any language; nothing to maintain."""
     grams: list[str] = []
     for word in _WORD.findall(search_text(text)):

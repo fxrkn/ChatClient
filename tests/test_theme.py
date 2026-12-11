@@ -73,12 +73,12 @@ def test_config_validates_theme_and_colors(tmp_path):
 def test_writer_styles_actions_and_hides_asterisks():
     buf = io.StringIO()
     w = StreamWriter(buf, width=80, margin=0, base="<B>", action="<A>", style_actions=True)
-    for chunk in ["*Gülüm", "süyor.* Merhaba ", "*başını sallar*"]:
+    for chunk in ["*Smi", "les.* Hello ", "*nods*"]:
         w.write(chunk)
     w.finish()
     out = buf.getvalue()
     assert "*" not in out
-    assert "\x1b[3m<A>Gülümsüyor.\x1b[23m<B> Merhaba" in out
+    assert "\x1b[3m<A>Smiles.\x1b[23m<B> Hello" in out
 
 
 def test_writer_keeps_asterisks_when_styling_is_off():
@@ -95,7 +95,7 @@ def test_writer_indents_every_line_and_ignores_escape_width():
         buf, width=24, margin=0, indent="  ", base="\x1b[38;2;1;2;3m", action="\x1b[38;2;9;9;9m",
         style_actions=True,
     )  # fmt: skip
-    text = "*Kapı açılıyor.* Yağmur hâlâ yağıyor ve rüzgâr camları titretiyor.\n\nİkinci paragraf."
+    text = "*The door opens.* Rain still falls on the café and wind rattles the panes.\n\nSecond paragraph."
     for i in range(0, len(text), 5):  # arbitrary chunking
         w.write(text[i : i + 5])
     w.finish()
@@ -105,15 +105,20 @@ def test_writer_indents_every_line_and_ignores_escape_width():
         assert line == "" or line.startswith("  ")
     words = " ".join(lines).split()
     assert words == [
-        "Kapı",
-        "açılıyor.",
-        "Yağmur",
-        "hâlâ",
-        "yağıyor",
-        "ve",
-        "rüzgâr",
-        "camları",
-        "titretiyor.",
-        "İkinci",
-        "paragraf.",
+        "The",
+        "door",
+        "opens.",
+        "Rain",
+        "still",
+        "falls",
+        "on",
+        "the",
+        "café",
+        "and",
+        "wind",
+        "rattles",
+        "the",
+        "panes.",
+        "Second",
+        "paragraph.",
     ]

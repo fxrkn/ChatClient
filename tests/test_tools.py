@@ -1,4 +1,4 @@
-"""/edit, /continue, /ooc, /copy, /export, /lang, /regen <model>, Ctrl+P, drafts, /setup."""
+"""/edit, /continue, /ooc, /copy, /export, /regen <model>, Ctrl+P, drafts, /setup."""
 
 import re
 
@@ -30,10 +30,10 @@ async def drain(agen):
     return [ev async for ev in agen]
 
 
-async def run_keys(chat, tmp_path, keys, lang="en"):
+async def run_keys(chat, tmp_path, keys):
     paths = resolve_paths(tmp_path)
     paths.ensure()
-    repl = Repl(chat, Translator(lang), paths, show_stats=True)
+    repl = Repl(chat, Translator(), paths, show_stats=True)
     with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
         inp.send_text(keys)
         await repl.run([])
@@ -46,19 +46,19 @@ async def run_keys(chat, tmp_path, keys, lang="en"):
 async def test_edit_and_resend_keeps_original_as_branch(chat):
     await drain(chat.send("ilk hali", TurnResult()))
     original = chat.last_user_message()
-    await drain(chat.edit_and_resend("düzeltilmiş hali", TurnResult()))
+    await drain(chat.edit_and_resend("the edited version", TurnResult()))
     msgs = chat.history()
-    assert [m.content for m in msgs if m.role == "user"] == ["düzeltilmiş hali"]
-    assert "düzeltilmiş hali" in msgs[-1].content  # echo replied to the edited text
+    assert [m.content for m in msgs if m.role == "user"] == ["the edited version"]
+    assert "the edited version" in msgs[-1].content  # echo replied to the edited text
     assert chat.store.get_message(original.id) is not None  # original still stored
     assert msgs[0].meta["edited_from"] == original.id
 
 
 async def test_replace_reply_is_a_new_version(chat):
-    await drain(chat.send("selam", TurnResult()))
+    await drain(chat.send("hi", TurnResult()))
     old = chat.last_reply()
-    new = chat.replace_reply("Elle düzeltilmiş yanıt.")
-    assert chat.last_reply().id == new.id and new.content == "Elle düzeltilmiş yanıt."
+    new = chat.replace_reply("A reply fixed by hand.")
+    assert chat.last_reply().id == new.id and new.content == "A reply fixed by hand."
     sibs, index = chat.alternatives()
     assert [m.id for m in sibs] == [old.id, new.id] and index == 1
     with pytest.raises(ChatError):
@@ -90,7 +90,7 @@ async def test_continue_needs_a_reply(chat):
 
 
 async def test_regen_with_another_model_keeps_session_model(chat, monkeypatch):
-    await drain(chat.send("selam", TurnResult()))
+    await drain(chat.send("hi", TurnResult()))
     used = {}
 
     async def other(self, model, messages, params):
@@ -114,18 +114,18 @@ async def test_regen_with_another_model_keeps_session_model(chat, monkeypatch):
 
 def test_export_formats():
     msgs = [
-        ExportMessage("Sen", "Merhaba <b>", True, "2026-11-13 10:00"),
-        ExportMessage("Ada", '*gülümser* "Hoş geldin."\n\nİkinci paragraf.', False),
+        ExportMessage("You", "Hello <b>", True, "2026-11-13 10:00"),
+        ExportMessage("Ada", '*smiles* "Welcome."\n\nSecond paragraph.', False),
     ]
-    md = render("md", "Başlık", "echo:echo · 2 messages", msgs)
-    assert md.startswith("# Başlık") and "**Sen** · 2026-11-13 10:00" in md
-    html = render("html", "Başlık", "", msgs)
-    assert "Merhaba &lt;b&gt;" in html  # escaped
-    assert '<em class="action">gülümser</em>' in html
-    assert '<span class="speech">&quot;Hoş geldin.&quot;</span>' in html
+    md = render("md", "Title", "echo:echo · 2 messages", msgs)
+    assert md.startswith("# Title") and "**You** · 2026-11-13 10:00" in md
+    html = render("html", "Title", "", msgs)
+    assert "Hello &lt;b&gt;" in html  # escaped
+    assert '<em class="action">smiles</em>' in html
+    assert '<span class="speech">&quot;Welcome.&quot;</span>' in html
     assert html.count("<p>") == 3
-    txt = render("txt", "Başlık", "", msgs)
-    assert "Ada:\n*gülümser*" in txt
+    txt = render("txt", "Title", "", msgs)
+    assert "Ada:\n*smiles*" in txt
     with pytest.raises(ValueError):
         render("pdf", "x", "", msgs)
 
@@ -139,7 +139,7 @@ async def test_repl_edit_ooc_continue_copy_export(chat, tmp_path, capsys, monkey
     keys = (
         "ilk mesaj\r"
         "/edit\r" + "\x08" * 5 + "yeni\r"  # backspace "mesaj", type "yeni"
-        "/ooc hikâyeyi yavaşlat\r"
+        "/ooc slow the story down\r"
         "/continue\r"
         "/copy\r"
         "/export html\r"
@@ -149,7 +149,7 @@ async def test_repl_edit_ooc_continue_copy_export(chat, tmp_path, capsys, monkey
     await run_keys(chat, tmp_path, keys)
     out = ANSI.sub("", capsys.readouterr().out)
     users = [m.content for m in chat.history() if m.role == "user"]
-    assert users == ["ilk yeni", "(OOC: hikâyeyi yavaşlat)"]
+    assert users == ["ilk yeni", "(OOC: slow the story down)"]
     assert copied and copied[0] == chat.last_reply().content
     assert "Copied to the clipboard." in out
     exported = list((tmp_path / "exports").glob("*.html"))
@@ -157,15 +157,12 @@ async def test_repl_edit_ooc_continue_copy_export(chat, tmp_path, capsys, monkey
     assert "Usage: /export" in out
 
 
-async def test_repl_edit_reply_and_lang(chat, tmp_path, capsys):
-    await drain(chat.send("selam", TurnResult()))
-    await run_keys(
-        chat, tmp_path, "/edit reply\r" + "\x15" + "Düzeltildi.\r/lang tr\r/help\r/quit\r"
-    )
+async def test_repl_edit_reply_and_no_lang_command(chat, tmp_path, capsys):
+    await drain(chat.send("hello", TurnResult()))
+    await run_keys(chat, tmp_path, "/edit reply\r" + "\x15" + "Fixed.\r/lang tr\r/quit\r")
     out = ANSI.sub("", capsys.readouterr().out)
-    assert chat.last_reply().content == "Düzeltildi."
-    assert "Arayüz dili: Türkçe" in out and "Komutlar" in out
-    assert chat.store.kv_get("ui_lang") == "tr"
+    assert chat.last_reply().content == "Fixed."
+    assert "Unknown command: /lang" in out
 
 
 async def test_palette_runs_or_prefills(chat, tmp_path, capsys):
@@ -183,21 +180,21 @@ async def test_palette_runs_or_prefills(chat, tmp_path, capsys):
 async def test_draft_survives_restart_and_ctrl_c_discards(chat, tmp_path, capsys):
     key = f"draft:{chat.session.id}"
     # Type something, then leave through the palette (/quit) without sending it.
-    await run_keys(chat, tmp_path, "yarım kalan" + "\x10" + "/quit\r")
-    assert chat.store.kv_get(key) == "yarım kalan"
+    await run_keys(chat, tmp_path, "half written" + "\x10" + "/quit\r")
+    assert chat.store.kv_get(key) == "half written"
     # Next start: it's back in the input box; Enter sends it.
     await run_keys(chat, tmp_path, "\r/quit\r")
     assert "unsent message was restored" in capsys.readouterr().out
-    assert chat.last_user_message().content == "yarım kalan"
+    assert chat.last_user_message().content == "half written"
     assert chat.store.kv_get(key) == ""
     # Ctrl+C at the prompt discards the text instead.
-    await run_keys(chat, tmp_path, "vazgeçtim" + "\x03" + "/quit\r")
+    await run_keys(chat, tmp_path, "never mind" + "\x03" + "/quit\r")
     assert chat.store.kv_get(key) == ""
 
 
 async def test_cancelled_palette_restores_typed_text(chat, tmp_path):
-    await run_keys(chat, tmp_path, "yazıyordum" + "\x10" + "\x03" + " devam\r" + "/quit\r")
-    assert chat.last_user_message().content == "yazıyordum devam"
+    await run_keys(chat, tmp_path, "I was typing" + "\x10" + "\x03" + " more\r" + "/quit\r")
+    assert chat.last_user_message().content == "I was typing more"
 
 
 # ── first-run setup ──────────────────────────────────────────────────────────

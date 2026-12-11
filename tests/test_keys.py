@@ -96,7 +96,7 @@ def key_chat(store, tmp_path):
 async def run_keys(chat, tmp_path, keys):
     paths = resolve_paths(tmp_path)
     paths.ensure()
-    repl = Repl(chat, Translator("en"), paths, show_stats=False)
+    repl = Repl(chat, Translator(), paths, show_stats=False)
     with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
         inp.send_text(keys)
         await repl.run([])
@@ -167,5 +167,5 @@ async def test_401_during_chat_points_to_key_command(key_chat, tmp_path, capsys)
     respx.post(f"{OR}/chat/completions").mock(
         return_value=httpx.Response(401, json={"error": {"message": "No auth credentials found"}})
     )
-    await run_keys(key_chat, tmp_path, "merhaba\r/quit\r")
+    await run_keys(key_chat, tmp_path, "hello\r/quit\r")
     assert "/key set openrouter" in capsys.readouterr().out

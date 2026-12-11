@@ -21,9 +21,9 @@ ALPHA = Card(
 )
 BETA = Card(
     name="Beta",
-    description="{{char}} ikinci bir test karakteri.",
-    personality="Test kişiliği.",
-    first_mes="*Test eylemi.* Test selamı.",
+    description="{{char}} is a second test character.",
+    personality="Test personality.",
+    first_mes="*Test action.* Test hello.",
     tags=["test"],
 )
 

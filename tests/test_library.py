@@ -282,7 +282,7 @@ def test_folder_names_are_safe():
     from chatclient.library import slug
 
     assert slug('A/B:C*?"') == "ABC"
-    assert slug("Çağla Şen") == "Çağla_Şen"
+    assert slug("Zoë Brontë") == "Zoë_Brontë"
     assert slug("con") == "con_" and slug("...") == "unnamed"
 
 

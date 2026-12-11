@@ -198,7 +198,7 @@ class CharacterCommands:
             self.info(f"content: {content}")
 
     async def ask_choice(self: Repl, question: str, key: str, max_n: int = 1) -> list[str]:
-        opts = options(key, self.t.lang)
+        opts = options(key)
         menu = "   ".join(f"{i}) {o.label}" for i, o in enumerate(opts, 1))
         hint = self.t("choice_hint_multi", n=max_n) if max_n > 1 else self.t("choice_hint")
         self.heading(question)
@@ -249,7 +249,7 @@ class CharacterCommands:
             if a.content == "mature":
                 a.themes = await self.ask_choice(t("q_themes"), "themes", 6)
             a.example = await self.ask(t("q_example", name=name))
-            card = build_card(a, t.lang)
+            card = build_card(a)
             if await self.confirm(t("q_ai_help")):
                 for field in ("first_mes", "mes_example"):
                     await self.ai_fill(card, field)
@@ -288,7 +288,7 @@ class CharacterCommands:
         for _ in range(3):
             self.info(self.t("ai_writing", field=self.t(f"field_{field}")))
             try:
-                text = await generate_field(provider, ref.model, card, field, self.t.lang)
+                text = await generate_field(provider, ref.model, card, field)
             except ProviderError as e:
                 self.error(str(e).split("\n")[0])
                 text = ""

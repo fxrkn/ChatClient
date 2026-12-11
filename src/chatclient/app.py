@@ -16,7 +16,7 @@ from pathlib import Path
 from chatclient import __version__
 from chatclient.config import Config, ConfigError, load_config
 from chatclient.core.chat import ChatError, ChatService, TurnResult
-from chatclient.i18n import LANG_KEY, Translator
+from chatclient.i18n import Translator
 from chatclient.keys import SOURCE_KEYCHAIN, KeyStore
 from chatclient.library import Library
 from chatclient.memory.engine import MemoryEngine
@@ -39,7 +39,6 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("-c", "--char", help="start a new session with this character (name or id)")
     p.add_argument("-p", "--prompt", help="send one message, print the reply, and exit")
     p.add_argument("--home", help="keep config and data in this directory")
-    p.add_argument("--lang", choices=["auto", "tr", "en"], help="interface language")
     p.add_argument("--set-key", metavar="PROVIDER", help="store an API key in the OS keychain")
     p.add_argument("--debug", action="store_true", help="verbose logging to the log file")
     p.add_argument(
@@ -94,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as e:
         print(e, file=sys.stderr)
         return 2
-    t = Translator(args.lang or config.ui.language)
+    t = Translator()
 
     if args.set_key:
         return set_key(args.set_key, config, KeyStore(paths.key_file))
@@ -153,8 +152,6 @@ async def open_app(
     library = Library(paths.data_dir)
     store = Store(paths.db_file, tz=tz, day_boundary=config.memory.day_boundary, library=library)
     library.sync(store)  # files are the source of truth; quick when nothing changed
-    if not args.lang and (saved_lang := store.kv_get(LANG_KEY)):
-        t.set_language(saved_lang)  # chosen in the app with /lang
     registry = ProviderRegistry(config, KeyStore(paths.key_file))
     memory = MemoryEngine(config, store, registry) if config.memory.enabled else None
     if memory is not None:

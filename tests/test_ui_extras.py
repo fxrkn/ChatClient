@@ -26,7 +26,7 @@ async def drain(agen):
 async def run_script(chat, tmp_path, keys):
     paths = resolve_paths(tmp_path)
     paths.ensure()
-    repl = Repl(chat, Translator("en"), paths, show_stats=True)
+    repl = Repl(chat, Translator(), paths, show_stats=True)
     with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
         inp.send_text(keys)
         await repl.run([])
@@ -56,10 +56,10 @@ def test_speech_is_coloured_and_quotes_stay():
 
 
 def test_curly_quotes_and_action_inside_speech():
-    out = styled("“Merhaba *gülümser* dostum” dedi.")
-    assert "<S>“Merhaba" in out
-    assert "\x1b[3m<A>gülümser\x1b[23m<S>" in out  # back to speech colour after the action
-    assert "dostum”<T>" in out
+    out = styled("“Hello *smiles* my friend,” she said.")
+    assert "<S>“Hello" in out
+    assert "\x1b[3m<A>smiles\x1b[23m<S>" in out  # back to speech colour after the action
+    assert "friend,”<T>" in out
 
 
 def test_speech_off_by_default():
@@ -99,20 +99,18 @@ def test_card_color_survives_export_roundtrip():
 
 
 def test_picker_filter_move_and_select():
-    items = [PickItem(1, "Kütüphane"), PickItem(2, "Liman"), PickItem(3, "İstanbul", "şehir")]
+    items = [PickItem(1, "Café Zoë"), PickItem(2, "Harbour"), PickItem(3, "London", "city")]
     p = Picker("t", items, current=2)
     assert p.selected().value == 2
     p.move(1)
     p.move(1)
     assert p.selected().value == 1  # wraps around
-    p.type("kutup")  # diacritic-insensitive
+    p.type("zoe")  # diacritic-insensitive
     assert [i.value for i in p.visible()] == [1]
     p.backspace()
     p.backspace()
     p.backspace()
-    p.backspace()
-    p.backspace()
-    p.type("sehir")  # hints are searchable too
+    p.type("city")  # hints are searchable too
     assert p.selected().value == 3
     p.type("zzz")
     assert p.selected() is None
@@ -135,7 +133,7 @@ async def test_pick_keyboard_flow():
 
 
 async def test_alternatives_navigation(chat):
-    await drain(chat.send("bir", TurnResult()))
+    await drain(chat.send("one", TurnResult()))
     await drain(chat.regenerate(TurnResult()))
     await drain(chat.regenerate(TurnResult()))
     sibs, i = chat.alternatives()
@@ -157,7 +155,7 @@ async def test_no_alternatives_for_greeting(chat, shipped):
 
 
 async def test_repl_swipe_keys_and_commands(chat, tmp_path, capsys):
-    keys = "merhaba\r/regen\r" + ALT_LEFT + "/next\r" + ALT_RIGHT + "/quit\r"
+    keys = "hello\r/regen\r" + ALT_LEFT + "/next\r" + ALT_RIGHT + "/quit\r"
     await run_script(chat, tmp_path, keys)
     out = ANSI.sub("", capsys.readouterr().out)
     assert "‹ 2/2 ›" in out  # after /regen
@@ -198,7 +196,7 @@ async def test_char_color_command(chat, tmp_path, capsys, shipped):
 
 
 async def test_typing_placeholder_without_terminal(chat, tmp_path, capsys):
-    await run_script(chat, tmp_path, "selam\r/quit\r")
+    await run_script(chat, tmp_path, "hi\r/quit\r")
     out = ANSI.sub("", capsys.readouterr().out)
     assert "echo is typing…" in out  # static (no animation when not a terminal)
-    assert "selam" in out
+    assert "hi" in out

@@ -17,39 +17,48 @@ def test_default_template_is_valid(tmp_path):
 
 def test_typos_are_reported(tmp_path):
     path = tmp_path / "config.toml"
-    path.write_text('[ui]\nlanguag = "tr"\n', encoding="utf-8")
-    with pytest.raises(ConfigError, match="languag"):
+    path.write_text('[ui]\nthem = "soft"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="them"):
         load_config(path)
 
 
 def test_config_with_utf8_bom(tmp_path):
     path = tmp_path / "config.toml"
-    path.write_bytes('﻿[ui]\nlanguage = "tr"\n'.encode())
-    assert load_config(path).ui.language == "tr"
+    path.write_bytes('﻿[ui]\ntheme = "warm"\n'.encode())
+    assert load_config(path).ui.theme == "warm"
 
 
-def test_translator_falls_back_to_english():
-    en, tr = help_text(Translator("en")), help_text(Translator("tr"))
-    assert en.startswith("Commands") and "/continue" in en and "Ctrl+P" in en
-    assert tr.startswith("Komutlar") and "karakter dışı" in tr
-    assert Translator("tr")("missing-key") == "missing-key"
+def test_the_retired_language_setting_is_ignored(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[ui]\nlanguage = "tr"\n', encoding="utf-8")
+    assert load_config(path).ui.theme  # loads; the old key is dropped
+
+
+def test_help_and_unknown_keys():
+    text = help_text(Translator())
+    assert text.startswith("Commands") and "/continue" in text and "Ctrl+P" in text
+    assert "/lang" not in text
+    assert Translator()("missing-key") == "missing-key"
 
 
 def test_stream_writer_wraps_on_word_boundaries():
     buf = io.StringIO()
     w = StreamWriter(buf, width=21, margin=1)  # 20 usable columns
-    for chunk in ["Bir zamanlar uzak", " bir kraliyette ya", "şayan bir ejderha"]:
+    for chunk in ["Once upon a time in", " a faraway kingdom li", "ved a dragon"]:
         w.write(chunk)
     w.finish()
     lines = re.sub(r"\x1b\[[0-9;]*m", "", buf.getvalue()).split("\n")  # count visible chars
     assert all(len(line) <= 20 for line in lines)
     assert " ".join(lines).split() == [
-        "Bir",
-        "zamanlar",
-        "uzak",
-        "bir",
-        "kraliyette",
-        "yaşayan",
-        "bir",
-        "ejderha",
+        "Once",
+        "upon",
+        "a",
+        "time",
+        "in",
+        "a",
+        "faraway",
+        "kingdom",
+        "lived",
+        "a",
+        "dragon",
     ]

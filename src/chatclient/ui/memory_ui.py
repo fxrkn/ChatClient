@@ -217,7 +217,7 @@ class MemoryCommands:
         engine = self.engine()
         s = self.chat.require_session()
         if arg.strip():
-            days = await engine.resolve_dates(s, arg)  # the model reads "dün", "12 Ekim"…
+            days = await engine.resolve_dates(s, arg)  # the model reads "yesterday", "12 October"…
         else:
             days = [(engine.today() - timedelta(days=1)).isoformat()]
         if not days:

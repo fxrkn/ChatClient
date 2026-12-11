@@ -20,7 +20,7 @@ def test_upgrade_from_v1_keeps_data(tmp_path, monkeypatch):
     # write data as a v1 install would have (raw SQL: today's readers expect v2 columns)
     old.conn.execute(
         "INSERT INTO sessions(id, title, model, created_at, updated_at) "
-        "VALUES (1, 'eski sohbet', 'echo:echo', 't', 't')"
+        "VALUES (1, 'old chat', 'echo:echo', 't', 't')"
     )
     old.conn.execute(
         "INSERT INTO messages(id, session_id, role, content, created_at, local_day) "
@@ -32,7 +32,7 @@ def test_upgrade_from_v1_keeps_data(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, "MIGRATIONS", MIGRATIONS)
     new = Store(path)
     s = new.get_session(sess.id)
-    assert s.title == "eski sohbet" and s.character_id is None
+    assert s.title == "old chat" and s.character_id is None
     assert [m.content for m in new.branch(s.head_message_id)] == ["eski mesaj"]
     new.close()
 
@@ -50,27 +50,27 @@ def test_branch_follows_head(store):
     assert [m.content for m in store.branch(c.id, limit=1)] == ["reply two"]
 
 
-def test_search_is_suffix_and_diacritic_tolerant(store):
+def test_search_is_word_ending_and_diacritic_tolerant(store):
     s = store.create_session("echo:echo")
-    store.add_message(s.id, None, "user", "Dün kütüphanedeki mühürlü haritayı bulduk.")
-    store.add_message(s.id, None, "user", "İstanbul'da yağmur yağıyordu.")
-    assert len(store.search("kutuphane")) == 1
-    assert len(store.search("Kütüphane")) == 1
-    assert len(store.search("istanbul")) == 1
-    assert len(store.search("ISTANBUL")) == 1
+    store.add_message(s.id, None, "user", "Yesterday we found the sealed charts in the library.")
+    store.add_message(s.id, None, "user", "It was raining at Café Zoë.")
+    assert len(store.search("library")) == 1
+    assert len(store.search("LIBRARY")) == 1
+    assert len(store.search("cafe")) == 1
+    assert len(store.search("Café")) == 1
     assert store.search("xyzzy") == []
     assert store.search("ab") == []  # too short for trigram search
-    hit = store.search("harita")[0]
-    assert "haritayı" in hit.snippet
+    hit = store.search("chart")[0]
+    assert "charts" in hit.snippet
 
 
 def test_search_scoped_to_session(store):
     s1 = store.create_session("echo:echo")
     s2 = store.create_session("echo:echo")
-    store.add_message(s1.id, None, "user", "deniz feneri")
-    store.add_message(s2.id, None, "user", "deniz feneri")
-    assert len(store.search("feneri")) == 2
-    assert len(store.search("feneri", session_id=s1.id)) == 1
+    store.add_message(s1.id, None, "user", "the lighthouse")
+    store.add_message(s2.id, None, "user", "the lighthouse")
+    assert len(store.search("lighthouse")) == 2
+    assert len(store.search("lighthouse", session_id=s1.id)) == 1
 
 
 def test_delete_session_removes_messages_and_index(store):
@@ -84,10 +84,10 @@ def test_delete_session_removes_messages_and_index(store):
 
 def test_session_params_roundtrip(store):
     s = store.create_session(None)
-    store.update_session(s.id, params={"temperature": 0.5}, title="başlık")
+    store.update_session(s.id, params={"temperature": 0.5}, title="a title")
     s = store.get_session(s.id)
     assert s.params == {"temperature": 0.5}
-    assert s.title == "başlık"
+    assert s.title == "a title"
 
 
 def test_latest_session_and_kv(store):

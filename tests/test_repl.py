@@ -9,10 +9,10 @@ from chatclient.paths import resolve_paths
 from chatclient.ui.repl import Repl
 
 
-async def run_script(chat, tmp_path, keys: str, lang: str = "en") -> Repl:
+async def run_script(chat, tmp_path, keys: str) -> Repl:
     paths = resolve_paths(tmp_path)
     paths.ensure()
-    repl = Repl(chat, Translator(lang), paths, show_stats=True)
+    repl = Repl(chat, Translator(), paths, show_stats=True)
     with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
         inp.send_text(keys)
         await repl.run([])
@@ -21,25 +21,25 @@ async def run_script(chat, tmp_path, keys: str, lang: str = "en") -> Repl:
 
 async def test_repl_chat_and_commands(chat, tmp_path, capsys):
     keys = (
-        "merhaba dünya\r"
+        "hello world\r"
         "/set temperature 0.4\r"
         "/regen\r"
         "/sessions\r"
-        "/search dünya\r"
-        "/new ikinci\r"
+        "/search world\r"
+        "/new second\r"
         "/undo\r"
         "/nonsense\r"
         "/quit\r"
     )
     await run_script(chat, tmp_path, keys)
     out = capsys.readouterr().out
-    assert "merhaba dünya" in out  # echo reply streamed
+    assert "hello world" in out  # echo reply streamed
     assert "temperature = 0.4" in out
     assert "Unknown command" in out
     assert "nothing to undo" in out  # new session is empty
     sessions = chat.store.list_sessions()
     assert len(sessions) == 2
-    first = next(s for s in sessions if s.session.title == "merhaba dünya")
+    first = next(s for s in sessions if s.session.title == "hello world")
     assert first.message_count == 3  # user + reply + regenerated reply (branch kept)
     assert first.session.params == {"temperature": 0.4}
 
@@ -49,16 +49,16 @@ async def test_repl_character_flow(chat, tmp_path, capsys, shipped):
     keys = (
         "/char list\r"
         "/char use alpha\r"
-        "merhaba\r"
+        "hello\r"
         "/persona set\r"
         "Mira\r"
-        "Gezgin bir şifacı.\r"
+        "A wandering herbalist.\r"
         "/char new\r"
-        "Deniz\r"  # name
+        "Theo\r"  # name
         "\r"  # content: skipped = standard
         "\r"  # age: skipped (fine for a standard character)
         "\r"  # gender: skipped
-        "A fisherman from Bodrum, 40\r"  # concept
+        "A fisherman from the coast, 40\r"  # concept
         "\r"  # appearance: skipped
         "1,9\r"  # temperament: warm, calm
         "1\r"  # speech: short and dry
@@ -70,9 +70,9 @@ async def test_repl_character_flow(chat, tmp_path, capsys, shipped):
         "\r"  # history: skipped
         "1\r"  # genre: modern day
         "On the pier at dawn\r"  # place
-        "Deniz bugün huysuz.\r"  # example line
+        "Theo is grumpy today.\r"  # example line
         "n\r"  # no AI help
-        "*Ağları topluyor.* Erkencisin.\r"  # first message typed by hand
+        "*Folds the nets.* You're early.\r"  # first message typed by hand
         "\r"  # save? (default yes)
         "\r"  # start now? (default yes)
         "/char\r"
@@ -82,21 +82,21 @@ async def test_repl_character_flow(chat, tmp_path, capsys, shipped):
     out = capsys.readouterr().out
     assert "Alpha" in out and "Beta" in out  # list
     assert "Test greeting line" in out  # Alpha's greeting shown
-    deniz = chat.store.find_character("deniz")
-    assert deniz is not None
-    p = deniz.card.personality
+    theo = chat.store.find_character("theo")
+    assert theo is not None
+    p = theo.card.personality
     assert "Temperament: warm and sincere; calm and unhurried." in p
     assert "Speech: speaks in short, dry sentences" in p
     assert "Values: my own words." in p and "fear" not in p
-    assert deniz.card.scenario == (
+    assert theo.card.scenario == (
         "{{char}} and {{user}}: they are meeting for the first time. Scene: On the pier at dawn."
     )
-    assert deniz.card.mes_example == "<START>\n{{char}}: Deniz bugün huysuz."
+    assert theo.card.mes_example == "<START>\n{{char}}: Theo is grumpy today."
     s = chat.require_session()
-    assert s.character_id == deniz.id  # started chatting with the new character
+    assert s.character_id == theo.id  # started chatting with the new character
     assert chat.persona().name == "Mira"
-    assert chat.history()[0].content.startswith("*Ağları topluyor.*")
-    assert "Character: Deniz" in out
+    assert chat.history()[0].content.startswith("*Folds the nets.*")
+    assert "Character: Theo" in out
 
 
 SKIP_12 = "\r" * 12
@@ -149,20 +149,15 @@ async def test_repl_theme_command_persists(chat, tmp_path, capsys):
     assert chat.store.kv_get("ui_theme") == "warm"
     # a new REPL picks the saved theme up
     paths = resolve_paths(tmp_path)
-    assert Repl(chat, Translator("en"), paths).theme.name == "warm"
+    assert Repl(chat, Translator(), paths).theme.name == "warm"
     await run_script(chat, tmp_path, "/theme reset\r/quit\r")
-    assert Repl(chat, Translator("en"), paths).theme.name == chat.config.ui.theme
-
-
-async def test_repl_turkish_ui(chat, tmp_path, capsys):
-    await run_script(chat, tmp_path, "/help\r/quit\r", lang="tr")
-    assert "Komutlar" in capsys.readouterr().out
+    assert Repl(chat, Translator(), paths).theme.name == chat.config.ui.theme
 
 
 async def test_repl_multiline_with_alt_enter(chat, tmp_path):
-    await run_script(chat, tmp_path, "satır bir\x1b\rsatır iki\r/quit\r")
+    await run_script(chat, tmp_path, "line one\x1b\rline two\r/quit\r")
     user = chat.history()[0]
-    assert user.content == "satır bir\nsatır iki"
+    assert user.content == "line one\nline two"
 
 
 async def test_character_wizard_mature_needs_an_adult_age(chat, tmp_path, capsys):

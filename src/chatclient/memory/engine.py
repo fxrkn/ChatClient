@@ -415,7 +415,7 @@ class MemoryEngine:
         if not raw:
             return None
         r = search_text(raw)
-        if r == search_text(user) or r in ("user", "kullanici"):
+        if r == search_text(user) or r == "user":
             return "user"
         if r == search_text(char) or r in ("char", "character", "assistant", "ai"):
             return "char"

@@ -85,7 +85,6 @@ class ModelsConfig(_Strict):
 
 
 class UIConfig(_Strict):
-    language: Literal["auto", "tr", "en"] = "en"
     show_stats: bool = True
     theme: str = DEFAULT_THEME  # soft | warm | nord | rose | light | classic
     colors: dict[str, str] = Field(default_factory=dict)  # per-colour overrides of the theme
@@ -204,7 +203,6 @@ DEFAULT_CONFIG_TOML = '''\
 # system_prompt = """..."""   # uncomment to replace the default system prompt
 
 [ui]
-language = "en"          # en | tr | auto (= system language); the AI answers in your language
 show_stats = true        # show token count and speed after each reply
 theme = "soft"           # soft | warm | nord | rose | light | classic  (try them live with /theme)
 clear_on_start = true    # start with a clean screen
@@ -321,6 +319,7 @@ context_tokens = 32000
 RETIRED_KEYS = {
     "memory": ("brief", "brief_timeout"),
     "roleplay": ("rewrite_repeats", "reminder"),
+    "ui": ("language",),
     "models": ("refusal_fallback",),
 }
 

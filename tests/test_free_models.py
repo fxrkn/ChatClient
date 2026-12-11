@@ -45,7 +45,7 @@ def rate_limited():
     )
 
 
-def ok_stream(text="Merhaba!"):
+def ok_stream(text="Hello!"):
     body = f"data: {json.dumps({'choices': [{'delta': {'content': text}}]})}\n\ndata: [DONE]\n\n"
     return httpx.Response(200, content=body.encode())
 
@@ -72,7 +72,7 @@ def or_chat(store):
 async def run_keys(chat, tmp_path, keys):
     paths = resolve_paths(tmp_path)
     paths.ensure()
-    repl = Repl(chat, Translator("en"), paths, show_stats=False)
+    repl = Repl(chat, Translator(), paths, show_stats=False)
     with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
         inp.send_text(keys)
         await repl.run([])
@@ -126,7 +126,7 @@ async def test_a_busy_free_model_is_not_swapped_by_default(or_chat, tmp_path, ca
     calls: list[str] = []
     respx.get(f"{BASE}/models").mock(return_value=httpx.Response(200, json=MODELS))
     respx.post(f"{BASE}/chat/completions").mock(side_effect=handler({"new/b:free"}, calls))
-    await run_keys(or_chat, tmp_path, "merhaba\r/quit\r")
+    await run_keys(or_chat, tmp_path, "hello\r/quit\r")
     out = capsys.readouterr().out
     assert "HTTP 429" in out and "/free finds one that works now" in out
     assert or_chat.require_session().model == "openrouter:busy/a:free"  # the user's choice
@@ -139,10 +139,10 @@ async def test_busy_free_model_falls_back_when_asked_to(or_chat, tmp_path, capsy
     calls: list[str] = []
     respx.get(f"{BASE}/models").mock(return_value=httpx.Response(200, json=MODELS))
     respx.post(f"{BASE}/chat/completions").mock(side_effect=handler({"new/b:free"}, calls))
-    await run_keys(or_chat, tmp_path, "merhaba\r/quit\r")
+    await run_keys(or_chat, tmp_path, "hello\r/quit\r")
     out = capsys.readouterr().out
     assert "busy/a:free is busy" in out
-    assert "Merhaba!" in out
+    assert "Hello!" in out
     assert or_chat.require_session().model == "openrouter:new/b:free"
     assert [m.role for m in or_chat.history()] == ["user", "assistant"]
     assert calls.count("busy/a:free") == 1  # a 429 is not blindly retried
@@ -169,7 +169,7 @@ async def test_no_fallback_for_paid_models(or_chat, tmp_path, capsys):
     or_chat.set_model("openrouter:paid/model")
     calls: list[str] = []
     respx.post(f"{BASE}/chat/completions").mock(side_effect=handler(set(), calls))
-    await run_keys(or_chat, tmp_path, "merhaba\r/quit\r")
+    await run_keys(or_chat, tmp_path, "hello\r/quit\r")
     assert "HTTP 429" in capsys.readouterr().out
     assert or_chat.require_session().model == "openrouter:paid/model"
     assert calls == ["paid/model"]

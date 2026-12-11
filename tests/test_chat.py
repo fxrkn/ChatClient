@@ -16,17 +16,17 @@ async def drain(agen):
 
 async def test_send_persists_both_sides(chat):
     r = TurnResult()
-    await drain(chat.send("merhaba dünya", r))
+    await drain(chat.send("hello world", r))
     msgs = chat.history()
     assert [m.role for m in msgs] == ["user", "assistant"]
-    assert "merhaba dünya" in msgs[1].content
+    assert "hello world" in msgs[1].content
     assert r.message is not None and r.message.id == msgs[1].id
-    assert chat.session.title == "merhaba dünya"
+    assert chat.session.title == "hello world"
     assert r.usage and r.usage.completion_tokens
 
 
 async def test_regenerate_creates_sibling(chat):
-    await drain(chat.send("bir", TurnResult()))
+    await drain(chat.send("one", TurnResult()))
     first_reply = chat.history()[-1]
     await drain(chat.regenerate(TurnResult()))
     msgs = chat.history()
@@ -36,10 +36,10 @@ async def test_regenerate_creates_sibling(chat):
 
 
 async def test_undo_removes_last_exchange(chat):
-    await drain(chat.send("bir", TurnResult()))
-    await drain(chat.send("iki", TurnResult()))
+    await drain(chat.send("one", TurnResult()))
+    await drain(chat.send("two", TurnResult()))
     assert chat.undo() == 2
-    assert [m.content for m in chat.history() if m.role == "user"] == ["bir"]
+    assert [m.content for m in chat.history() if m.role == "user"] == ["one"]
     assert chat.undo() == 2
     assert chat.history() == []
     with pytest.raises(ChatError):
@@ -51,7 +51,7 @@ async def test_cancel_keeps_partial_reply(chat, monkeypatch):
     r = TurnResult()
 
     async def consume():
-        async for _ in chat.send("bu uzun bir mesaj olacak ve iptal edilecek", r):
+        async for _ in chat.send("this will be a long message and it gets cancelled", r):
             pass
 
     task = asyncio.create_task(consume())
@@ -72,7 +72,7 @@ async def test_provider_error_leaves_user_message_for_retry(chat, monkeypatch):
 
     monkeypatch.setattr(EchoProvider, "stream_chat", boom)
     with pytest.raises(ProviderError):
-        await drain(chat.send("merhaba", TurnResult()))
+        await drain(chat.send("hello", TurnResult()))
     assert [m.role for m in chat.history()] == ["user"]
     monkeypatch.undo()
     monkeypatch.setattr(EchoProvider, "delay", 0.0)
@@ -82,15 +82,15 @@ async def test_provider_error_leaves_user_message_for_retry(chat, monkeypatch):
 
 async def test_inline_think_blocks_are_not_shown_or_saved(chat, monkeypatch):
     async def thinker(self, model, messages, params):
-        for piece in ["<think>Let me", " plan this.</think>", "\n\nMerhaba", "!"]:
+        for piece in ["<think>Let me", " plan this.</think>", "\n\nHello", "!"]:
             yield StreamEvent(text=piece)
         yield StreamEvent(finish_reason="stop")
 
     monkeypatch.setattr(EchoProvider, "stream_chat", thinker)
     r = TurnResult()
-    shown = "".join(ev.text for ev in await drain(chat.send("selam", r)))
-    assert shown == "Merhaba!"
-    assert chat.history()[-1].content == "Merhaba!"
+    shown = "".join(ev.text for ev in await drain(chat.send("hi", r)))
+    assert shown == "Hello!"
+    assert chat.history()[-1].content == "Hello!"
 
 
 def test_set_param_and_reset(chat):

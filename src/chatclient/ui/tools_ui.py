@@ -1,4 +1,4 @@
-"""Everyday conversation tools: /edit, /continue, /ooc, /copy, /export, /lang, Ctrl+P."""
+"""Everyday conversation tools: /edit, /continue, /ooc, /copy, /export, Ctrl+P."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from chatclient.char_builder import safe_filename
 from chatclient.core.chat import ChatError
 from chatclient.export import FORMATS, ExportMessage, render
-from chatclient.i18n import COMMAND_DOCS, LANG_KEY
+from chatclient.i18n import COMMAND_DOCS
 from chatclient.timeutil import from_iso, to_local
 from chatclient.ui.clipboard import copy_text
 from chatclient.ui.picker import PickItem
@@ -180,16 +180,6 @@ class ToolCommands:
         self.info(str(target))
         open_in_file_manager(target)
 
-    # ── /lang ───────────────────────────────────────────────────────────────
-
-    def lang_command(self: Repl, arg: str) -> None:
-        value = arg.strip().lower()
-        if value not in ("en", "tr", "auto"):
-            raise ChatError(self.t("lang_usage"))
-        self.chat.store.kv_set(LANG_KEY, value)
-        self.t.set_language(value)
-        self.info(self.t("lang_set", lang=self.t.lang))
-
     # ── content, privacy, declined replies ──────────────────────────────────
 
     def private_command(self: Repl, arg: str) -> None:
@@ -237,8 +227,7 @@ class ToolCommands:
     async def palette(self: Repl) -> str | None:
         """Pick a command; returns text to prefill (commands needing arguments) or None.
         Commands without arguments run straight away."""
-        lang = self.t.lang
-        items = [PickItem(doc, doc.usage(lang), doc.describe(lang)) for doc in COMMAND_DOCS]
+        items = [PickItem(doc, doc.usage, doc.text) for doc in COMMAND_DOCS]
         doc = await self.pick(self.t("palette_title"), items)
         if doc is None:
             return None

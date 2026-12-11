@@ -12,7 +12,7 @@
 [Memory](#memory) ·
 [Pictures](#pictures) ·
 [Files](#files-import-and-export) ·
-[Look & language](#look-and-language) ·
+[Look](#look) ·
 [Starting the app](#starting-the-app)
 
 Everything the app can do, by topic. Installation is in [SETUP.md](SETUP.md); the
@@ -174,21 +174,19 @@ about settings that ruin pictures (a cfg near 1 ignores the prompt; above 12 bur
 Something imported that already exists comes in as a copy. Private chats, and pictures
 drawn in them, never leave in an export.
 
-## Look and language
+## Look
 
 | Command | Does |
 |---|---|
 | `/theme [name]` | colour theme |
 | `/layout [inline\|panel\|width <n>]` | `inline`: one column, like a normal terminal program; `panel`: full screen, the chat on the left and the character beside it; `width <n>`: the panel's width in columns (saved) |
-| `/lang en\|tr\|auto` | interface language |
 | `/clear` | clear the screen (nothing is deleted) |
 | `/setup` | run the first-time setup again |
 | `/help` | all commands |
 
 **The panel layout** (`/layout panel`, or `layout = "panel"` under `[ui]` in
 `config.toml`) shows next to the chat: the latest picture, the character's name, age
-and personality, what is happening now (place, time, what you are doing, mood, how
-you two stand) and the latest memories. It is updated after every reply and whenever
+and personality, and the latest memories. It is updated after every reply and whenever
 memory learns something new. The mouse wheel or PageUp / PageDown scroll the chat;
 scrolling past the top brings in older messages. When the panel is taller than the
 screen, a hint (↓) says so; the wheel over the panel or Alt+PageUp / Alt+PageDown
@@ -206,7 +204,7 @@ opens the full picture in the image viewer.
 ## Starting the app
 
 ```
-chatclient [-m provider:model] [-c character] [-s session-id] [-n] [--home DIR] [--lang en|tr]
+chatclient [-m provider:model] [-c character] [-s session-id] [-n] [--home DIR]
 chatclient -p "a question"            # one answer, then exit
 chatclient --set-key openrouter       # store an API key
 chatclient --serve                    # for other front ends (docs/PROTOCOL.md)

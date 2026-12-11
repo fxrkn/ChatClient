@@ -19,11 +19,11 @@ from chatclient.text import normalize_for_search
 # A tiny stand-in for a real embedding model: words map to "concepts", so texts with
 # the same meaning but no shared words end up close (like the real model does).
 CONCEPTS = {
-    "sad": ("uzgun", "kotu", "huzun", "agla", "dertli"),
-    "pet": ("kedi", "evcil", "hayvan", "pamuk"),
-    "night": ("aksam", "gece"),
-    "map": ("harita", "hazine"),
-    "work": ("yazilim", "isim", "meslek", "calis"),
+    "sad": ("sad", "awful", "sorrow", "cried", "rough"),
+    "pet": ("cat", "kitten", "animal", "snow"),
+    "night": ("evening", "night"),
+    "map": ("chart", "treasure"),
+    "work": ("software", "job", "profession", "works"),
 }
 
 
@@ -41,17 +41,15 @@ class FakeEmbedder:
 
 
 def scripted_model(script, calls):
-    """Memory passes pop JSON from ``script``; briefs pass; chat replies say ok."""
+    """Memory passes pop JSON from ``script``; chat replies say ok."""
 
     async def stream(self, model, messages, params):
         prompt = messages[-1].content
         calls.append("\n".join(m.content for m in messages))
-        if "memory brief" in prompt:
-            text = '{"about_past": false}'
-        elif "Return ONLY a JSON object" in prompt:
+        if "Return ONLY a JSON object" in prompt:
             text = json.dumps(script.pop(0) if script else {"memories": []}, ensure_ascii=False)
         else:
-            text = "Tamam."
+            text = "Okay."
         yield StreamEvent(text=text)
 
     return stream
@@ -85,9 +83,9 @@ async def say(chat, text):
 
 
 def test_same_value():
-    assert same_value("Pamuk", "pamuk.")
-    assert same_value("İstanbul", "Istanbul'da")
-    assert not same_value("Pamuk", "Boncuk")
+    assert same_value("Snow", "snow.")
+    assert same_value("London", "in London")
+    assert not same_value("Snow", "Button")
     assert same_value(None, "x")  # unknown is never a contradiction
 
 
@@ -106,8 +104,8 @@ def test_vector_index_filters_by_type_session_and_owner():
 
 async def test_index_runs_first_and_vectors_everything(setup):
     chat, engine, script, _ = setup
-    script.append({"memories": [{"content": "Ali o akşam çok üzgündü."}]})
-    await say(chat, "Bugün kendimi çok kötü hissettim.")
+    script.append({"memories": [{"content": "Ali was very sad that evening."}]})
+    await say(chat, "I felt awful today.")
     job = engine.repo.next_job()
     assert job.kind == "index"  # cheapest first, though queued alongside the memory pass
     engine.repo.release_job(job.id)
@@ -122,58 +120,58 @@ async def test_index_runs_first_and_vectors_everything(setup):
 async def test_meaning_based_candidates_without_shared_words(setup):
     chat, engine, _script, calls = setup
     scope = engine.scope(chat.require_session())
-    engine.repo.add_memory(scope, "Ali o akşam çok üzgündü çünkü babasını özlüyordu.")
-    engine.repo.add_memory(scope, "Ali İstanbul'da yazılımcı olarak çalışıyor.")
+    engine.repo.add_memory(scope, "Ali was very sad that evening because he missed his father.")
+    engine.repo.add_memory(scope, "Ali works as a software developer in London.")
     engine.repo.enqueue(None, "index")
     await engine.run_all()
-    await say(chat, "O dertli gecemi hatırlıyor musun?")  # no word in common with the memory
-    assert "Ali o akşam çok üzgündü" in calls[-1]
-    assert "yazılımcı" not in calls[-1]  # below the similarity floor
+    await say(chat, "Remember my rough night?")  # no word in common with the memory
+    assert "Ali was very sad that evening" in calls[-1]
+    assert "software developer" not in calls[-1]  # below the similarity floor
 
 
 async def test_raw_messages_are_quoted_when_nothing_was_extracted(setup):
     chat, engine, _script, calls = setup
-    await say(chat, "Bu arada kız kardeşimin adı Zeynep, Ankara'da yaşıyor.")
+    await say(chat, "By the way, my sister is called Emma, she lives in Leeds.")
     for i in range(6):
-        await say(chat, f"başka bir konu {i}")
+        await say(chat, f"another topic {i}")
     await engine.run_all()  # the scripted extractor returns nothing for all of these
     assert engine.repo.count_memories(engine.scope(chat.require_session())) == 0
     chat.set_param("context_tokens", "900")  # so the early message is off screen
-    await say(chat, "Zeynep geçen hafta ne demişti?")
-    assert 'Ali: "Bu arada kız kardeşimin adı Zeynep, Ankara\'da yaşıyor."' in calls[-1]
+    await say(chat, "What did Emma say last week?")
+    assert 'Ali: "By the way, my sister is called Emma, she lives in Leeds."' in calls[-1]
 
 
 async def test_quotes_skip_messages_still_on_screen(setup):
     chat, engine, _script, calls = setup
-    await say(chat, "Zeynep bugün aradı.")
+    await say(chat, "Emma called today.")
     await engine.run_all()
-    await say(chat, "Zeynep ne demişti?")
+    await say(chat, "What did Emma say?")
     assert "Said in earlier conversations" not in calls[-1]  # it's right there in the history
 
 
 # ── contradictions: the model names the fact, the code compares ──────────────
 
-CAT_PAMUK = {"memories": [{"content": "Ali'nin kedisinin adı Pamuk.", "said_by": "Ali",
-             "fact": {"key": "Ali.cat.name", "value": "Pamuk"}}]}  # fmt: skip
-CAT_BONCUK = {"memories": [{"content": "Ali'nin kedisinin adı Boncuk.", "said_by": "Ali",
-              "fact": {"key": "ali.cat.name", "value": "Boncuk"}}]}  # fmt: skip
+CAT_SNOW = {"memories": [{"content": "Ali's cat is called Snow.", "said_by": "Ali",
+            "fact": {"key": "Ali.cat.name", "value": "Snow"}}]}  # fmt: skip
+CAT_BUTTON = {"memories": [{"content": "Ali's cat is called Button.", "said_by": "Ali",
+              "fact": {"key": "ali.cat.name", "value": "Button"}}]}  # fmt: skip
 
 
-async def test_a_user_contradiction_is_recorded(setup):
+async def test_a_newer_fact_replaces_the_older_one(setup):
     chat, engine, script, calls = setup
-    script += [CAT_PAMUK, CAT_BONCUK]
-    await say(chat, "Kedimin adı Pamuk.")
+    script += [CAT_SNOW, CAT_BUTTON]
+    await say(chat, "My cat is called Snow.")
     await engine.run_all()
-    await say(chat, "Boncuk bugün çok yaramazdı.")
+    await say(chat, "Button was very naughty today.")
     pass_prompt = None
     await engine.run_all()
     pass_prompt = next(c for c in reversed(calls) if "Known fact keys" in c)
-    assert "- ali cat name = Pamuk" in pass_prompt  # existing keys are offered for reuse
+    assert "- ali cat name = Snow" in pass_prompt  # existing keys are offered for reuse
     scope = engine.scope(chat.require_session())
     mems = {m.value: m for m in engine.repo.list_memories(scope)}
-    assert mems["Pamuk"].outdated and not mems["Boncuk"].outdated  # newest wins, old kept
+    assert mems["Snow"].outdated and not mems["Button"].outdated  # newest wins, old kept
     assert not any("Do they contradict each other" in c for c in calls)  # no model call
-    await say(chat, "Neyse, ne yapalım bugün?")
+    await say(chat, "Anyway, what shall we do today?")
     assert "said earlier" not in calls[-1]  # recorded, not pushed into the turn
 
 
@@ -205,26 +203,26 @@ async def test_two_tellings_of_a_moment_are_not_a_contradiction(setup):
 
 async def test_the_characters_word_never_replaces_the_users(setup):
     chat, engine, script, calls = setup
-    char_says = {"memories": [{"content": "Ada, kedinin adının Tekir olduğunu söyledi.",
-                 "said_by": "Ada", "fact": {"key": "Ali.cat.name", "value": "Tekir"}}]}  # fmt: skip
-    script += [CAT_PAMUK, char_says]
-    await say(chat, "Kedimin adı Pamuk.")
+    char_says = {"memories": [{"content": "Ada said the cat is called Tabby.",
+                 "said_by": "Ada", "fact": {"key": "Ali.cat.name", "value": "Tabby"}}]}  # fmt: skip
+    script += [CAT_SNOW, char_says]
+    await say(chat, "My cat is called Snow.")
     await engine.run_all()
-    await say(chat, "Kedim nasıl sence?")
+    await say(chat, "How do you like my cat?")
     await engine.run_all()
     scope = engine.scope(chat.require_session())
     mems = {m.value: m for m in engine.repo.list_memories(scope)}
-    assert not mems["Pamuk"].outdated and mems["Tekir"].outdated  # Ali's own word stays
-    await say(chat, "Kedimin adı ne?")
-    assert "Tekir" not in calls[-1] and "later said" not in calls[-1]
+    assert not mems["Snow"].outdated and mems["Tabby"].outdated  # Ali's own word stays
+    await say(chat, "What is my cat called?")
+    assert "Tabby" not in calls[-1] and "later said" not in calls[-1]
 
 
 async def test_same_value_is_a_duplicate_not_a_conflict(setup):
     chat, engine, script, _ = setup
-    script += [CAT_PAMUK, CAT_PAMUK]
-    await say(chat, "Kedimin adı Pamuk.")
+    script += [CAT_SNOW, CAT_SNOW]
+    await say(chat, "My cat is called Snow.")
     await engine.run_all()
-    await say(chat, "Pamuk uyuyor.")
+    await say(chat, "Snow is asleep.")
     await engine.run_all()
     assert engine.repo.count_memories(engine.scope(chat.require_session())) == 1
 
@@ -236,19 +234,19 @@ async def test_no_insights_are_made_and_old_ones_are_not_recalled(setup):
     chat, engine, _script, calls = setup
     scope = engine.scope(chat.require_session())
     for i in range(12):
-        engine.repo.add_memory(scope, f"Ali ile ilgili ayrı bir bilgi numara {i} burada.")
-    await say(chat, "selam")
+        engine.repo.add_memory(scope, f"A separate fact about Ali, number {i}.")
+    await say(chat, "hi")
     await engine.run_all()
     assert not any(m.kind == "insight" for m in engine.repo.list_memories(scope, 50))
     assert not any("learned about" in c for c in calls)  # no model was asked for one
 
     # one made by an older version: a guess about the user, kept but not sent
-    old = engine.repo.add_memory(scope, "Ali kedisine çok bağlı.", kind="insight")
-    await say(chat, "kedisine bağlı mı Ali")
-    assert "kedisine çok bağlı" not in chat.last_prompt()[-1].content
+    old = engine.repo.add_memory(scope, "Ali is very attached to his cat.", kind="insight")
+    await say(chat, "is Ali attached to his cat")
+    assert "very attached to his cat" not in chat.last_prompt()[-1].content
     engine.repo.set_pinned(old.id, True)  # pinned by the user: their choice
-    await say(chat, "kedisine bağlı mı Ali")
-    assert "kedisine çok bağlı" in chat.last_prompt()[-1].content
+    await say(chat, "is Ali attached to his cat")
+    assert "very attached to his cat" in chat.last_prompt()[-1].content
 
 
 # ── /memory status shows the semantic state ──────────────────────────────────
@@ -264,20 +262,20 @@ async def test_status_and_an_outdated_fact_in_the_list(setup, tmp_path, capsys):
     from chatclient.ui.repl import Repl
 
     chat, engine, script, _ = setup
-    script += [CAT_PAMUK, CAT_BONCUK]
-    await say(chat, "Kedimin adı Pamuk.")
+    script += [CAT_SNOW, CAT_BUTTON]
+    await say(chat, "My cat is called Snow.")
     await engine.run_all()
-    await say(chat, "Boncuk uyuyor.")
+    await say(chat, "Button is asleep.")
     await engine.run_all()
     paths = resolve_paths(tmp_path)
     paths.ensure()
-    repl = Repl(chat, Translator("en"), paths)
+    repl = Repl(chat, Translator(), paths)
     with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
         inp.send_text("/memory status\r/memory\r/quit\r")
         await repl.run([])
     out = re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out)
     assert "Meaning-based recall: ready fake:concepts" in out
-    assert "Ali'nin kedisinin adı Pamuk." in out and "Boncuk" in out
+    assert "Ali's cat is called Snow." in out and "Button" in out
     assert "outdated" in out
 
 

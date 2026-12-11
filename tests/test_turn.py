@@ -176,7 +176,7 @@ async def test_a_private_chat_gets_no_memory(env):
 def test_word_start_matching_is_generic():
     from chatclient.memory.repo import shares_a_word_start
 
-    assert shares_a_word_start("haritayı nerede bulduk", "Bir harita bulundu.")
-    assert shares_a_word_start("kedimin adı", "Ali'nin kedisinin adı Pamuk.")
+    assert shares_a_word_start("where did we find the charts", "A chart was found.")
+    assert shares_a_word_start("my cat's painting", "Ali painted his cat.")
     assert shares_a_word_start("the lighthouses", "We climbed the lighthouse.")
-    assert not shares_a_word_start("hatırlıyor musun", "İstanbul'da çalışıyor.")  # ending only
+    assert not shares_a_word_start("running", "She was singing.")  # ending only

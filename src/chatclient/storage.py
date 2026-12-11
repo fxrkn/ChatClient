@@ -73,7 +73,7 @@ def _m001_init(conn: sqlite3.Connection) -> None:
         """,
     )
     # Trigram tokenizer: substring matching that works for any language and is
-    # tolerant of suffixes ("kutuphane" finds "kütüphanedeki"). Needs SQLite >= 3.34.
+    # tolerant of word endings ("library" finds "libraries"). Needs SQLite >= 3.34.
     try:
         conn.execute("CREATE VIRTUAL TABLE messages_fts USING fts5(norm_text, tokenize='trigram')")
     except sqlite3.OperationalError:

@@ -171,16 +171,16 @@ async def test_character_session_flow(chat, monkeypatch):
 
     original = EchoProvider.stream_chat
     monkeypatch.setattr(EchoProvider, "stream_chat", spy)
-    await drain(chat.send("Bir oda var mı?", TurnResult()))
+    await drain(chat.send("Is there a room free?", TurnResult()))
 
     msgs: list[ChatMessage] = seen["messages"]
     assert msgs[0].role == "system" and "# Alpha" in msgs[0].content
     assert "Current date:" in msgs[0].content
     assert msgs[1].role == "assistant"  # greeting is part of the context
-    assert msgs[-1].content == "Bir oda var mı?"  # a cloud model: nothing added to it
+    assert msgs[-1].content == "Is there a room free?"  # a cloud model: nothing added to it
     assert seen["params"].stop == ["\nUser:"]
     # stored history stays clean
-    assert chat.history()[-2].content == "Bir oda var mı?"
+    assert chat.history()[-2].content == "Is there a room free?"
 
 
 async def test_persona_changes_names_and_stop(chat):

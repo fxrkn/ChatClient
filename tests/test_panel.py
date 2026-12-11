@@ -110,7 +110,7 @@ def make_repl(chat, tmp_path):
     paths = resolve_paths(tmp_path)
     paths.ensure()
     chat.config.ui.clear_on_start = False
-    return Repl(chat, Translator("en"), paths, show_stats=False)
+    return Repl(chat, Translator(), paths, show_stats=False)
 
 
 async def until(check, timeout=5.0):

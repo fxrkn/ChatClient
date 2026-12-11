@@ -16,11 +16,14 @@ LOOP = (
 )
 
 
-def test_repetition_is_measured_in_any_language():
+def test_repetition_is_measured():
     assert freshness.repetition(LOOP, [LOOP]) == 1.0
     assert freshness.repetition(LOOP, ["We walk down the empty hall together."]) < 0.1
-    tr = "Nefesim kesiliyor, sessiz odada fazla yüksek gelen keskin bir soluk. Dudaklarına bakıyorum."
-    assert freshness.repetition(tr, ["Önce bir şey dedim. " + tr]) >= freshness.REPEAT_THRESHOLD
+    line = "My breath catches, a sharp sound far too loud in the quiet room. I look at your lips."
+    assert (
+        freshness.repetition(line, ["I said something first. " + line])
+        >= freshness.REPEAT_THRESHOLD
+    )
     assert freshness.repetition("Yes.", ["Yes."]) == 0.0  # too short to judge
 
 
@@ -40,7 +43,7 @@ async def test_a_recycled_reply_is_kept_as_it_is(chat, monkeypatch, tmp_path):
     chat.new_session(model="echo:echo", character_id=char.id)
     paths = resolve_paths(tmp_path)
     paths.ensure()
-    repl = Repl(chat, Translator("en"), paths)
+    repl = Repl(chat, Translator(), paths)
     await repl.reply(lambda r: chat.send("a", r))
     await repl.reply(lambda r: chat.send("b", r))
     assert len(prompts) == 2 and chat.last_reply().content == LOOP

@@ -23,43 +23,43 @@ from chatclient.providers.echo import EchoProvider
 
 
 def test_parse_choice_numbers_custom_and_limits():
-    opts = options("temperament", "tr")
+    opts = options("temperament")
     assert parse_choice("1", opts, 1) == [opts[0].phrase]
     assert parse_choice("1, 3", opts, 2) == [opts[0].phrase, opts[2].phrase]
     assert parse_choice("1 2 3", opts, 2) == [opts[0].phrase, opts[1].phrase]  # capped
     assert parse_choice("99", opts, 1) == []  # out of range ignored
-    assert parse_choice("biraz deli", opts, 2) == ["biraz deli"]  # own words
+    assert parse_choice("a bit wild", opts, 2) == ["a bit wild"]  # own words
     assert parse_choice("", opts, 2) == []
 
 
-def test_build_card_turkish_reads_naturally():
+def test_build_card_reads_naturally():
     a = WizardAnswers(
-        name="Deniz",
-        concept="Bodrumlu bir balıkçı, 40 yaşında",
-        temperament=["sakin, telaşsız", "huysuz ama kalbi iyi"],
-        speech=["kısa, kuru cümleler kurar; gereksiz söz sevmez"],
-        values=["özgürlük"],
-        fear=["yalnız kalmak"],
-        relationship=["ilk kez karşılaşıyorlar"],
-        genre=["günümüzde, gündelik hayatın içinde"],
-        place="şafakta, iskelede",
-        example="Deniz bugün huysuz.",
+        name="Theo",
+        concept="a fisherman from the coast, 40",
+        temperament=["calm and unhurried", "grumpy but kind-hearted"],
+        speech=["speaks in short, dry sentences; no wasted words"],
+        values=["freedom"],
+        fear=["being alone"],
+        relationship=["they are meeting for the first time"],
+        genre=["in the present day, in everyday life"],
+        place="on the pier at dawn",
+        example="Theo is grumpy today.",
     )
-    card = build_card(a, "tr")
-    assert card.description.startswith("{{char}}: Bodrumlu bir balıkçı, 40 yaşında.")
-    assert "Hikâye günümüzde" in card.description
-    assert "Mizaç: sakin, telaşsız; huysuz ama kalbi iyi." in card.personality
-    assert "En büyük korkusu: yalnız kalmak." in card.personality
-    assert (
-        card.scenario == "{{char}} ve {{user}}: ilk kez karşılaşıyorlar. Sahne: şafakta, iskelede."
+    card = build_card(a)
+    assert card.description.startswith("{{char}}: a fisherman from the coast, 40.")
+    assert "The story is set in the present day" in card.description
+    assert "Temperament: calm and unhurried; grumpy but kind-hearted." in card.personality
+    assert "Deepest fear: being alone." in card.personality
+    assert card.scenario == (
+        "{{char}} and {{user}}: they are meeting for the first time. Scene: on the pier at dawn."
     )
-    assert card.mes_example == "<START>\n{{char}}: Deniz bugün huysuz."
+    assert card.mes_example == "<START>\n{{char}}: Theo is grumpy today."
     text = compile_system_prompt(card, None)
-    assert "Deniz: Bodrumlu" in text and "{{" not in text
+    assert "Theo: a fisherman" in text and "{{" not in text
 
 
 def test_build_card_minimal_answers():
-    card = build_card(WizardAnswers(name="X"), "en")
+    card = build_card(WizardAnswers(name="X"))
     assert card.name == "X" and card.description == "" and card.personality == ""
 
 
@@ -72,25 +72,25 @@ def test_clean_mes_example_normalises_markers():
     assert clean_field("first_mes", '  "Hello there."  ') == "Hello there."
 
 
-def test_field_prompt_is_small_and_in_language():
+def test_field_prompt_is_small_and_in_english():
     card = Card(name="Alpha", description="An innkeeper.", personality="Gentle.")
-    msgs = field_prompt(card, "first_mes", "tr")
-    assert "Write in Turkish" in msgs[0].content
+    msgs = field_prompt(card, "first_mes")
+    assert "Write in English" in msgs[0].content
     assert "Name: Alpha" in msgs[1].content and "Task:" in msgs[1].content
     assert sum(len(m.content) for m in msgs) < 2000  # fits easily in a small model
 
 
 async def test_generate_field_strips_thinking(monkeypatch):
     async def fake(self, model, messages, params):
-        for piece in ["<think>hmm</think>", '"*Kapı açılıyor.* ', 'Hoş geldin."']:
+        for piece in ["<think>hmm</think>", '"*The door opens.* ', 'Welcome."']:
             yield StreamEvent(text=piece)
 
     monkeypatch.setattr(EchoProvider, "stream_chat", fake)
     from chatclient.config import ProviderConfig
 
     p = EchoProvider("echo", ProviderConfig(type="echo"))
-    text = await generate_field(p, "echo", Card(name="E"), "first_mes", "tr")
-    assert text == "*Kapı açılıyor.* Hoş geldin."
+    text = await generate_field(p, "echo", Card(name="E"), "first_mes")
+    assert text == "*The door opens.* Welcome."
 
 
 # ── import / export ──────────────────────────────────────────────────────────
@@ -106,12 +106,12 @@ def _png(*chunks: bytes) -> bytes:
 
 
 def test_import_png_v2_text_chunk(tmp_path):
-    card = {"spec": "chara_card_v2", "data": {"name": "Şule", "first_mes": "Merhaba!"}}
+    card = {"spec": "chara_card_v2", "data": {"name": "Zoë", "first_mes": "Hello!"}}
     encoded = base64.b64encode(json.dumps(card, ensure_ascii=False).encode()).decode()
-    path = tmp_path / "sule.png"
+    path = tmp_path / "zoe.png"
     path.write_bytes(_png(_chunk(b"tEXt", b"chara\x00" + encoded.encode("latin-1"))))
     c = read_card_file(path)
-    assert c.name == "Şule" and c.first_mes == "Merhaba!"
+    assert c.name == "Zoë" and c.first_mes == "Hello!"
 
 
 def test_import_png_prefers_ccv3_and_reads_itxt(tmp_path):
@@ -161,7 +161,7 @@ def test_mature_card_states_age_and_content():
         history="they kissed once, last summer",
         themes=["romance and passion", "explicit, detailed sex"],
     )
-    card = build_card(a, "en")
+    card = build_card(a)
     assert card.description.startswith(
         "{{char}} is a 31-year-old man. {{char}}: runs a cocktail bar."
     )
@@ -175,21 +175,21 @@ def test_mature_card_states_age_and_content():
 
 
 def test_identity_line_variants():
-    assert build_card(WizardAnswers(name="X", age="18", gender=["woman"]), "en").description == (
+    assert build_card(WizardAnswers(name="X", age="18", gender=["woman"])).description == (
         "{{char}} is an 18-year-old woman."
     )
-    assert build_card(WizardAnswers(name="X", age="late twenties"), "en").description == (
+    assert build_card(WizardAnswers(name="X", age="late twenties")).description == (
         "{{char}}: late twenties."
     )
-    assert build_card(WizardAnswers(name="X", age="28", gender=["erkek"]), "tr").description == (
-        "{{char}} 28 yaşında bir erkek."
+    assert build_card(WizardAnswers(name="X", age="28")).description == (
+        "{{char}} is a 28-year-old person."
     )
 
 
 def test_age_rules():
     from chatclient.char_builder import age_ok, parse_age
 
-    assert parse_age("28 yaşında") == 28 and parse_age("about thirty") is None
+    assert parse_age("28 years old") == 28 and parse_age("about thirty") is None
     assert age_ok("", "standard") and age_ok("young", "standard")
     assert age_ok("28", "mature") and not age_ok("16", "mature") and not age_ok("", "mature")
 
@@ -198,6 +198,6 @@ def test_mature_card_sets_the_tone_of_ai_fields():
     from chatclient.characters import set_card_content
 
     card = Card(name="X", description="d")
-    assert "adult (18+)" not in field_prompt(card, "first_mes", "en")[0].content
+    assert "adult (18+)" not in field_prompt(card, "first_mes")[0].content
     set_card_content(card, "mature")
-    assert "adult (18+)" in field_prompt(card, "first_mes", "en")[0].content
+    assert "adult (18+)" in field_prompt(card, "first_mes")[0].content

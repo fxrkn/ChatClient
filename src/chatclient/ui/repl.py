@@ -868,8 +868,6 @@ class Repl(
                 self.copy_command(arg)
             case "/export":
                 self.export_command(arg)
-            case "/lang":
-                self.lang_command(arg)
             case "/setup":
                 await self.setup_wizard()
             case "/private":

@@ -363,7 +363,7 @@ def _repl_for(chat, tmp_path):
     paths.ensure()
     (tmp_path / "images").mkdir(exist_ok=True)
     shutil.copyfile(tmp_path / "workflow.json", tmp_path / "images" / "workflow.json")
-    return Repl(chat, Translator("en"), paths)
+    return Repl(chat, Translator(), paths)
 
 
 @pytest.mark.parametrize("moment", [True, False])

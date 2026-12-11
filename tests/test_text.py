@@ -5,12 +5,10 @@ from chatclient.text import estimate_tokens, normalize_for_search, short_title
 from chatclient.timeutil import local_day
 
 
-def test_turkish_casing_and_diacritics_fold():
-    assert normalize_for_search("İSTANBUL") == "istanbul"
-    assert normalize_for_search("Istanbul") == "istanbul"
-    assert normalize_for_search("ıstanbul") == "istanbul"
-    assert normalize_for_search("Kütüphane’deki  ŞİŞE") == "kutuphane'deki sise"
-    assert normalize_for_search("Çğöşü") == "cgosu"
+def test_casing_and_diacritics_fold():
+    assert normalize_for_search("LONDON") == "london"
+    assert normalize_for_search("Café’s  NAÏVE Zoë") == "cafe's naive zoe"
+    assert normalize_for_search("Straße") == "strasse"
 
 
 def test_estimate_tokens_is_conservative():
@@ -19,8 +17,8 @@ def test_estimate_tokens_is_conservative():
 
 
 def test_short_title():
-    assert short_title("merhaba") == "merhaba"
-    long = "bu çok uzun bir başlık olacak ve kesilmesi gerekiyor çünkü sınırı aşıyor"
+    assert short_title("hello") == "hello"
+    long = "this is going to be a very long title that has to be cut because it is too long"
     t = short_title(long, 30)
     assert t.endswith("…") and len(t) <= 31
 

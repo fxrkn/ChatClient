@@ -13,7 +13,7 @@ from chatclient.providers.ollama import OllamaProvider
 from chatclient.providers.openai_compat import OpenAICompatProvider
 from chatclient.providers.registry import parse_model_ref
 
-MSGS = [ChatMessage("system", "be nice"), ChatMessage("user", "merhaba")]
+MSGS = [ChatMessage("system", "be nice"), ChatMessage("user", "hello")]
 
 
 async def collect(agen):
@@ -45,9 +45,9 @@ async def test_openai_compat_streams_text_and_usage():
             200,
             content=sse(
                 {"choices": [{"delta": {"role": "assistant"}}]},
-                {"choices": [{"delta": {"content": "Mer"}}]},
+                {"choices": [{"delta": {"content": "Hel"}}]},
                 ": keep-alive comment",
-                {"choices": [{"delta": {"content": "haba"}, "finish_reason": "stop"}]},
+                {"choices": [{"delta": {"content": "lo"}, "finish_reason": "stop"}]},
                 {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 3}},
                 "[DONE]",
             ),
@@ -57,7 +57,7 @@ async def test_openai_compat_streams_text_and_usage():
         "t", ProviderConfig(type="openai_compat", base_url="http://srv/v1"), "sk-test"
     )
     events = await collect(p.stream_chat("m", MSGS, GenParams(temperature=0.7, top_k=40)))
-    assert "".join(e.text for e in events) == "Merhaba"
+    assert "".join(e.text for e in events) == "Hello"
     assert events[-1].usage.prompt_tokens == 12
     body = json.loads(route.calls[0].request.content)
     assert body["temperature"] == 0.7 and body["top_k"] == 40
@@ -170,7 +170,7 @@ async def test_openai_compat_list_models():
 @respx.mock
 async def test_ollama_native_stream_and_options():
     lines = [
-        {"message": {"role": "assistant", "content": "Selam"}, "done": False},
+        {"message": {"role": "assistant", "content": "Hi"}, "done": False},
         {"message": {"role": "assistant", "content": "!"}, "done": False},
         {
             "message": {"role": "assistant", "content": ""},
@@ -185,7 +185,7 @@ async def test_ollama_native_stream_and_options():
     )
     p = OllamaProvider("ollama", ProviderConfig(type="ollama", base_url="http://ol", num_ctx=8192))
     events = await collect(p.stream_chat("llama3", MSGS, GenParams(max_tokens=100, min_p=0.05)))
-    assert "".join(e.text for e in events) == "Selam!"
+    assert "".join(e.text for e in events) == "Hi!"
     assert events[-1].usage.completion_tokens == 2
     body = json.loads(route.calls[0].request.content)
     assert body["options"] == {"num_predict": 100, "min_p": 0.05, "num_ctx": 8192}
@@ -228,7 +228,7 @@ async def test_ollama_disables_thinking_and_reports_load_time():
             content=(
                 json.dumps({"message": {"thinking": "hmm", "content": ""}, "done": False})
                 + "\n"
-                + json.dumps({"message": {"content": "Selam"}, "done": False})
+                + json.dumps({"message": {"content": "Hi"}, "done": False})
                 + "\n"
                 + json.dumps(done)
             ).encode(),
@@ -237,7 +237,7 @@ async def test_ollama_disables_thinking_and_reports_load_time():
     p = OllamaProvider("ollama", ProviderConfig(type="ollama", base_url="http://ol"))
     events = await collect(p.stream_chat("qwen3.5:4b", MSGS, GenParams()))
     assert json.loads(route.calls[0].request.content)["think"] is False
-    assert "".join(e.text for e in events) == "Selam"  # thinking never shown
+    assert "".join(e.text for e in events) == "Hi"  # thinking never shown
     assert events[-1].usage.load_seconds == pytest.approx(3.2)
     await p.aclose()
 
@@ -263,9 +263,9 @@ async def test_ollama_retries_without_think_when_rejected():
 
 def test_think_filter_handles_split_tags():
     f = ThinkFilter()
-    chunks = ["<thi", "nk>\nplanning the reply", "...</th", "ink>\n\nMer", "haba <", "b>!"]
+    chunks = ["<thi", "nk>\nplanning the reply", "...</th", "ink>\n\nHel", "lo <", "b>!"]
     out = "".join(f.feed(c) for c in chunks) + f.flush()
-    assert out == "Merhaba <b>!"
+    assert out == "Hello <b>!"
     g = ThinkFilter()
     assert g.feed("plain text") + g.flush() == "plain text"
     h = ThinkFilter()
@@ -295,10 +295,10 @@ async def test_gemini_stream_skips_thoughts():
             200,
             content=sse(
                 {"candidates": [{"content": {"parts": [{"text": "hmm", "thought": True}]}}]},
-                {"candidates": [{"content": {"parts": [{"text": "Mer"}]}}]},
+                {"candidates": [{"content": {"parts": [{"text": "Hel"}]}}]},
                 {
                     "candidates": [
-                        {"content": {"parts": [{"text": "haba"}]}, "finishReason": "STOP"}
+                        {"content": {"parts": [{"text": "lo"}]}, "finishReason": "STOP"}
                     ],
                     "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 2},
                 },
@@ -307,7 +307,7 @@ async def test_gemini_stream_skips_thoughts():
     )
     p = GeminiProvider("gemini", ProviderConfig(type="gemini"), "key")
     events = await collect(p.stream_chat("g1", MSGS, GenParams(temperature=0.5)))
-    assert "".join(e.text for e in events) == "Merhaba"
+    assert "".join(e.text for e in events) == "Hello"
     assert events[-1].finish_reason == "stop"
     body = json.loads(route.calls[0].request.content)
     assert body["systemInstruction"]["parts"][0]["text"] == "be nice"
@@ -378,8 +378,8 @@ async def test_anthropic_stream_event_handling():
         ),
         ns(type="content_block_start"),
         ns(type="content_block_delta", delta=ns(type="thinking_delta", thinking="")),
-        ns(type="content_block_delta", delta=ns(type="text_delta", text="Mer")),
-        ns(type="content_block_delta", delta=ns(type="text_delta", text="haba")),
+        ns(type="content_block_delta", delta=ns(type="text_delta", text="Hel")),
+        ns(type="content_block_delta", delta=ns(type="text_delta", text="lo")),
         ns(type="message_delta", delta=ns(stop_reason="end_turn"), usage=ns(output_tokens=4)),
         ns(type="message_stop"),
     ]
@@ -393,7 +393,7 @@ async def test_anthropic_stream_event_handling():
     p = AnthropicProvider("anthropic", ProviderConfig(type="anthropic"), "k")
     p._client = ns(beta=ns(messages=ns(create=create)))
     out = await collect(p.stream_chat("claude-opus-5-5", MSGS, GenParams()))
-    assert "".join(e.text for e in out) == "Merhaba"
+    assert "".join(e.text for e in out) == "Hello"
     assert out[-1].usage.prompt_tokens == 100 and out[-1].usage.completion_tokens == 4
     assert out[-1].finish_reason == "end_turn"
     assert fake.closed
