@@ -127,7 +127,6 @@ async def test_index_runs_first_and_vectors_everything(setup):
 
 async def test_meaning_based_candidates_without_shared_words(setup):
     chat, engine, _script, calls = setup
-    engine.cfg.brief = False  # look at the raw search results
     scope = engine.scope(chat.require_session())
     engine.repo.add_memory(scope, "Ali o akşam çok üzgündü çünkü babasını özlüyordu.")
     engine.repo.add_memory(scope, "Ali İstanbul'da yazılımcı olarak çalışıyor.")
@@ -140,7 +139,6 @@ async def test_meaning_based_candidates_without_shared_words(setup):
 
 async def test_raw_messages_are_quoted_when_nothing_was_extracted(setup):
     chat, engine, _script, calls = setup
-    engine.cfg.brief = False
     await say(chat, "Bu arada kız kardeşimin adı Zeynep, Ankara'da yaşıyor.")
     for i in range(6):
         await say(chat, f"başka bir konu {i}")
@@ -153,11 +151,10 @@ async def test_raw_messages_are_quoted_when_nothing_was_extracted(setup):
 
 async def test_quotes_skip_messages_still_on_screen(setup):
     chat, engine, _script, calls = setup
-    engine.cfg.brief = False
     await say(chat, "Zeynep bugün aradı.")
     await engine.run_all()
     await say(chat, "Zeynep ne demişti?")
-    assert "Earlier words, quoted" not in calls[-1]  # it's right there in the history
+    assert "Said in earlier conversations" not in calls[-1]  # it's right there in the history
 
 
 # ── contradictions: the model names the fact, the code compares ──────────────
@@ -168,7 +165,7 @@ CAT_BONCUK = {"memories": [{"content": "Ali'nin kedisinin adı Boncuk.", "said_b
               "fact": {"key": "ali.cat.name", "value": "Boncuk"}}]}  # fmt: skip
 
 
-async def test_user_contradiction_is_raised_once(setup):
+async def test_a_user_contradiction_is_recorded(setup):
     chat, engine, script, calls = setup
     script += [CAT_PAMUK, CAT_BONCUK]
     await say(chat, "Kedimin adı Pamuk.")
@@ -182,11 +179,9 @@ async def test_user_contradiction_is_raised_once(setup):
     mems = {m.value: m for m in engine.repo.list_memories(scope)}
     assert mems["Pamuk"].outdated and not mems["Boncuk"].outdated  # newest wins, old kept
 
-    r = await say(chat, "Neyse, ne yapalım bugün?")
-    assert r.conflicts == 1
-    assert "Contradiction: Ali said earlier that Ali'nin kedisinin adı Pamuk." in calls[-1]
-    r = await say(chat, "Tamam.")
-    assert r.conflicts == 0  # brought up once only
+    assert len(engine.repo.conflicts(chat.require_session().id, None)) == 1  # /memory conflicts
+    await say(chat, "Neyse, ne yapalım bugün?")
+    assert "said earlier" not in calls[-1]  # recorded, not pushed into the turn
 
 
 async def test_two_tellings_of_a_moment_are_not_a_contradiction(setup):
@@ -212,11 +207,9 @@ async def test_two_tellings_of_a_moment_are_not_a_contradiction(setup):
         await say(chat, text)
         await engine.run_all()
     assert engine.repo.conflicts(chat.require_session().id, None) == []  # judged compatible
-    r = await say(chat, "d")
-    assert r.conflicts == 0
 
 
-async def test_character_contradiction_asks_for_self_correction(setup):
+async def test_a_character_contradiction_is_recorded_not_sent(setup):
     chat, engine, script, calls = setup
     char_says = {"memories": [{"content": "Ada, kedinin adının Tekir olduğunu söyledi.",
                  "said_by": "Ada", "fact": {"key": "Ali.cat.name", "value": "Tekir"}}]}  # fmt: skip
@@ -226,7 +219,8 @@ async def test_character_contradiction_asks_for_self_correction(setup):
     await say(chat, "Kedim nasıl sence?")
     await engine.run_all()
     await say(chat, "Hmm.")
-    assert "you (Ada) later said" in calls[-1] and "correct it naturally" in calls[-1]
+    assert engine.repo.conflicts(chat.require_session().id, None)
+    assert "later said" not in calls[-1] and "correct it" not in calls[-1]
 
 
 async def test_same_value_is_a_duplicate_not_a_conflict(setup):
@@ -303,7 +297,7 @@ def test_only_the_users_own_words_are_quoted_back(tmp_path):
     u = store.add_message(s.id, None, "user", "My exam is on Friday.")
     a = store.add_message(s.id, u.id, "assistant", "My mind is a storm crashing on the shore.")
     s = store.get_session(s.id)
-    rec = engine._select(s, Candidates([], [u, a], []), None, set())
+    rec = engine._select(s, Candidates([], [u, a], []))
     assert [q.id for q in rec.quotes] == [u.id]
     store.close()
 

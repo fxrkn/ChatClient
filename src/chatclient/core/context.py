@@ -5,8 +5,10 @@ Layout of every request:
            "Story so far" summaries of older messages  (changes only occasionally)
            current date
   history: as many recent messages as fit, verbatim
-  newest user turn: a hidden note (character reminder, scene, recalled memories)
-           followed by the user's own words
+  newest user turn: the user's own words, untouched; only when there is something to
+           add, a short background block goes in front of them (what the character
+           remembers, time that passed, the card's post-history line). Information,
+           not orders: the user's message stays the last and the main thing read.
 """
 
 from __future__ import annotations
@@ -50,15 +52,13 @@ def system_text(base_prompt: str, today: date | None, story: Sequence[StoryPart]
     return text
 
 
-def with_reminder(user_text: str, reminder: str) -> str:
-    """Attach the hidden note to the newest user turn.
+def with_background(user_text: str, background: str, user_name: str = "the user") -> str:
+    """Put ``background`` in front of the newest user turn.
 
-    It sits *before* the user's words, so they stay the last thing the model reads,
-    yet it is far closer to the reply than the system prompt; small models drift out
-    of character much less this way. Sent as part of the user turn (not a mid-history
-    system message) because many local chat templates reject system messages there.
-    """
-    return f"[Story note, not written by the user; follow it silently: {reminder}]\n\n{user_text}"
+    Sent inside the user turn (not as a mid-history system message) because many local
+    chat templates reject system messages there. Marked as not written by the user, so
+    the reply doesn't answer it as if they had said it."""
+    return f"[Background, not written by {user_name}:\n{background.strip()}]\n\n{user_text}"
 
 
 def build_context(
@@ -66,8 +66,9 @@ def build_context(
     history: Sequence[Message],
     budget_tokens: int,
     today: date | None = None,
-    reminder: str | None = None,
+    background: str | None = None,
     story: Sequence[StoryPart] = (),
+    user_name: str = "the user",
 ) -> BuiltContext:
     """Keep the newest messages that fit; the latest message is always included.
 
@@ -76,8 +77,8 @@ def build_context(
     base_cost = estimate_tokens(system_text(system_prompt, today)) + MESSAGE_OVERHEAD_TOKENS
     story_cost = sum(estimate_tokens(p.text) + 2 for p in story)
     used = base_cost + story_cost
-    if reminder:
-        used += estimate_tokens(reminder) + MESSAGE_OVERHEAD_TOKENS
+    if background:
+        used += estimate_tokens(background) + MESSAGE_OVERHEAD_TOKENS
     picked: list[Message] = []
     for i, msg in enumerate(reversed(history)):
         cost = estimate_tokens(msg.content) + MESSAGE_OVERHEAD_TOKENS
@@ -94,6 +95,6 @@ def build_context(
     system = system_text(system_prompt, today, kept_story)
     msgs = [ChatMessage("system", system)] if system else []
     msgs += [ChatMessage(m.role, m.content) for m in picked if m.role in ("user", "assistant")]  # type: ignore[arg-type]
-    if reminder and msgs and msgs[-1].role == "user":
-        msgs[-1] = ChatMessage("user", with_reminder(msgs[-1].content, reminder))
+    if background and msgs and msgs[-1].role == "user":
+        msgs[-1] = ChatMessage("user", with_background(msgs[-1].content, background, user_name))
     return BuiltContext(msgs, used, len(picked), len(history) - len(picked), len(kept_story))

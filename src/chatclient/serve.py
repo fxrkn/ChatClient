@@ -43,7 +43,7 @@ PROTOCOL_VERSION = 1
 WORKER_IDLE_SECONDS = 1.0
 # allowed while a reply is being written (they change nothing)
 READ_ONLY = {"hello", "session.get", "history", "sessions.list", "characters.list",
-             "models.list", "draft", "picture.look", "panel"}  # fmt: skip
+             "models.list", "draft", "prompt.last", "picture.look", "panel"}  # fmt: skip
 
 Starter = Callable[[TurnResult], AsyncIterator[StreamEvent]]
 
@@ -70,7 +70,6 @@ class Server:
         self.out = out
         self.generation: asyncio.Task[None] | None = None
         self.job_task: asyncio.Task[bool] | None = None
-        self.prefetch_task: asyncio.Task[None] | None = None
         self.picture_task: asyncio.Task[None] | None = None
         self.running = True
         self._write_lock = threading.Lock()
@@ -88,6 +87,7 @@ class Server:
             "content.set": self.content_set,
             "private.set": self.private_set,
             "draft": self.draft,
+            "prompt.last": self.last_prompt,
             "panel": self.panel,
             "picture.setup": self.picture_setup,
             "picture.look": self.picture_look,
@@ -145,7 +145,7 @@ class Server:
                     break
         finally:
             self.running = False
-            for task in (self.generation, self.prefetch_task, self.picture_task, worker):
+            for task in (self.generation, self.picture_task, worker):
                 if task is not None and not task.done():
                     task.cancel()
             for task in (self.generation, worker):
@@ -217,26 +217,12 @@ class Server:
         self.generation = asyncio.ensure_future(self.generate(rid, start))
 
     async def generate(self, rid: Any, start: Starter) -> None:
-        done: set[str] = set()
         result = TurnResult()
         try:
-            while True:
-                result = TurnResult()
-                self.emit({"id": rid, "event": "start", "model": self.chat.require_session().model})
-                async for ev in start(result):
-                    if ev.text:
-                        self.emit({"id": rid, "event": "token", "text": ev.text})
-                retry = self.chat.next_attempt(result, done)
-                if retry is None:
-                    break
-                self.emit(
-                    {
-                        "id": rid, "event": "retry", "reason": retry.reason,
-                        "from": result.model, "to": retry.model,
-                        "repetition": round(result.repetition, 3),
-                    }
-                )  # fmt: skip
-                start = retry.start
+            self.emit({"id": rid, "event": "start", "model": self.chat.require_session().model})
+            async for ev in start(result):
+                if ev.text:
+                    self.emit({"id": rid, "event": "token", "text": ev.text})
             self.reply(rid, self.turn_info(result))
             self.changed("reply")
         except asyncio.CancelledError:
@@ -257,13 +243,7 @@ class Server:
         return {
             "message": message_info(r.message) if r.message else None,
             "model": r.model, "cancelled": r.cancelled, "finish_reason": r.finish_reason,
-            "refused": r.refused, "repetition": round(r.repetition, 3),
-            "direction": r.direction,
-            "direction_error": (
-                self.chat.memory.brief_error_for(self.chat.session.id if self.chat.session else None)
-                if self.chat.memory
-                else ""
-            ),
+            "refused": r.refused,
             "stats": {
                 "completion_tokens": out_tokens,
                 "prompt_tokens": r.usage.prompt_tokens if r.usage else None,
@@ -271,7 +251,7 @@ class Server:
                 "first_token_seconds": (
                     round(r.time_to_first_token, 3) if r.time_to_first_token is not None else None
                 ),
-                "recalled": r.recalled, "conflicts": r.conflicts,
+                "recalled": r.recalled,
                 "dropped_context": r.context.dropped if r.context else 0,
             },
             "alternatives": {"count": len(sibs), "index": index},
@@ -378,20 +358,15 @@ class Server:
         return self.session_info()
 
     async def draft(self, p: dict[str, Any]) -> Any:
-        """The user is typing: prepare memory now so sending doesn't wait for it."""
-        text = str(p.get("text") or "")
-        if self.prefetch_task is not None and not self.prefetch_task.done():
-            self.prefetch_task.cancel()
-        self.prefetch_task = asyncio.ensure_future(self._prefetch(text))
+        """Kept for older clients: nothing to prepare any more (sending never waits for
+        memory), so it does nothing."""
         return {}
 
-    async def _prefetch(self, text: str) -> None:
-        try:
-            await self.chat.prefetch_memory(text)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("prefetch failed")
+    async def last_prompt(self, p: dict[str, Any]) -> Any:
+        """Exactly what the model was sent for the latest reply in this session."""
+        return {
+            "messages": [{"role": m.role, "content": m.content} for m in self.chat.last_prompt()]
+        }
 
     # ── the side panel ──────────────────────────────────────────────────────
 
@@ -477,7 +452,7 @@ class Server:
         while self.running:
             await asyncio.sleep(WORKER_IDLE_SECONDS)
             busy = self.generation is not None and not self.generation.done()
-            if busy or (self.prefetch_task is not None and not self.prefetch_task.done()):
+            if busy:
                 continue
             self.job_task = asyncio.ensure_future(engine.run_next())
             try:

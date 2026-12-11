@@ -186,6 +186,4 @@ async def test_character_wizard_mature_needs_an_adult_age(chat, tmp_path, capsys
     assert kai is not None and card_content(kai.card) == "mature"
     assert kai.card.description.startswith("{{char}} is a 31-year-old man.")
     assert "old friends who go back years. we kissed once." in kai.card.scenario
-    from chatclient.characters import card_initiative
-
-    assert card_initiative(chat.store.find_character("Kai").card) == "lead"
+    assert "Takes the initiative" in kai.card.personality  # "the character leads"

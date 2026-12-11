@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from chatclient.characters import Card, card_content, set_card_content, set_card_initiative
+from chatclient.characters import Card, card_content, set_card_content
 from chatclient.providers.base import ChatMessage, GenParams, Provider, ThinkFilter
 
 # ── wizard options ──────────────────────────────────────────────────────────
@@ -235,6 +235,18 @@ OPTIONS: dict[str, dict[str, list[Option]]] = {
     },
 }
 
+# The "who leads" answer, as a line of the card's personality ("balanced" adds nothing).
+LEAD_LINES = {
+    "tr": {
+        "follow": "Hikâyeyi {{user}}'ın yönlendirmesine bırakır; onun getirdiğine eşlik eder.",
+        "lead": "Girişkendir: hikâyeyi kendisi ilerletir, fikir ve olay getirir.",
+    },
+    "en": {
+        "follow": "Lets {{user}} steer the story and goes along with what they bring.",
+        "lead": "Takes the initiative: moves the story on, brings ideas and events.",
+    },
+}
+
 
 def options(key: str, lang: str) -> list[Option]:
     return OPTIONS[key].get(lang) or OPTIONS[key]["en"]
@@ -363,6 +375,10 @@ def build_card(a: WizardAnswers, lang: str) -> Card:
         pers.append(
             ("Sevdikleri / sevmedikleri: " if tr else "Likes and dislikes: ") + _sentence(a.likes)
         )
+    # Who drives the story is part of who the character is: plain text in the card, so
+    # the user sees it and can edit it like everything else.
+    if lead := LEAD_LINES["tr" if tr else "en"].get(a.initiative, ""):
+        pers.append(lead)
     scen = []
     if a.relationship:
         rel = _join(a.relationship, lang)
@@ -400,7 +416,6 @@ def build_card(a: WizardAnswers, lang: str) -> Card:
         tags=["custom", "mature"] if a.content == "mature" else ["custom"],
     )
     set_card_content(card, a.content)
-    set_card_initiative(card, a.initiative)
     return card
 
 

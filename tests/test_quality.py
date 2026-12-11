@@ -71,7 +71,7 @@ async def test_the_scene_is_replaced_not_piled_up(mem):
     assert scene["location"] == "the bar"  # a lasting fact the model forgot is kept
 
 
-async def test_only_scene_facts_go_into_every_turn(mem):
+async def test_the_scene_record_is_not_sent_with_turns(mem):
     chat, engine, seen, _replies = mem
     engine.repo.set_scene(
         chat.require_session().id,
@@ -79,10 +79,8 @@ async def test_only_scene_facts_go_into_every_turn(mem):
          "mood": "tense", "activity": "eating pizza", "threads": ["finish the pizza"]},
     )  # fmt: skip
     await say(chat, "hi")
-    prompt = seen[-1][0]
-    assert "location: the bar · time: night · relationship: old friends" in prompt
-    for steering in ("tense", "eating pizza", "finish the pizza"):
-        assert steering not in prompt
+    # the history shows where the scene is; a summary of it every turn steers small models
+    assert seen[-1][0] == "hi"
 
 
 # ── structured output ───────────────────────────────────────────────────────
@@ -93,7 +91,7 @@ async def test_memory_tasks_ask_for_their_json_shape(mem):
     await say(chat, "hello")
     await engine.run_all()
     schemas = {id(p.json_schema) for _, p in seen if p.json_schema}
-    assert id(tasks.BRIEF_SCHEMA) in schemas and id(tasks.PASS_SCHEMA) in schemas
+    assert id(tasks.PASS_SCHEMA) in schemas
     assert all(p.json_schema is None for prompt, p in seen if prompt == "hello")  # not the reply
 
 
@@ -133,9 +131,10 @@ async def test_a_long_break_is_told_once(mem):
         "UPDATE messages SET created_at = '2026-01-01T20:00:00+00:00' WHERE id = ?", (last.id,)
     )
     await say(chat, "I'm back!")
-    assert "Time has passed" in seen[-1][0] and "ago" in seen[-1][0]
+    assert "The previous message in this conversation was" in seen[-1][0]
+    assert seen[-1][0].endswith("I'm back!")
     await say(chat, "so, where were we?")
-    assert "Time has passed" not in seen[-1][0]  # only on the first message after the gap
+    assert "previous message" not in seen[-1][0]  # only on the first message after the gap
 
 
 def test_durations_read_naturally():

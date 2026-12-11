@@ -1,4 +1,5 @@
-"""Repetition is measured, and a recycled reply is rewritten once."""
+"""Repetition is measured (by --eval-roleplay); a recycled reply is never rewritten
+behind the user's back (/regen is theirs to use)."""
 
 from __future__ import annotations
 
@@ -23,79 +24,31 @@ def test_repetition_is_measured_in_any_language():
     assert freshness.repetition("Yes.", ["Yes."]) == 0.0  # too short to judge
 
 
-async def say(chat, text):
-    r = TurnResult()
-    async for _ in chat.send(text, r):
-        pass
-    return r
+async def test_a_recycled_reply_is_kept_as_it_is(chat, monkeypatch, tmp_path):
+    from chatclient.i18n import Translator
+    from chatclient.paths import resolve_paths
+    from chatclient.ui.repl import Repl
 
-
-def scripted(monkeypatch, replies):
     prompts: list[str] = []
-    it = iter(replies)
 
     async def model(self, model, messages, params):
         prompts.append(messages[-1].content)
-        yield StreamEvent(text=next(it))
+        yield StreamEvent(text=LOOP)
 
     monkeypatch.setattr(EchoProvider, "stream_chat", model)
-    return prompts
-
-
-async def test_no_fresh_note_is_injected_any_more(chat, monkeypatch):
     char = chat.store.add_character("ai", ALPHA)
     chat.new_session(model="echo:echo", character_id=char.id)
-    prompts = scripted(monkeypatch, [LOOP, "We walk out into the cold night air together."])
-    await say(chat, "hello")
-    await say(chat, "let's go")
-    # variety is the director's job now; only the one-time rewrite quotes a reply
-    assert "My breath hitches" not in prompts[-1]
-
-
-async def test_a_copied_reply_is_flagged(chat, monkeypatch):
-    char = chat.store.add_character("ai", ALPHA)
-    chat.new_session(model="echo:echo", character_id=char.id)
-    scripted(monkeypatch, [LOOP, LOOP])
-    first = await say(chat, "i won't fail you")
-    second = await say(chat, "don't worry")
-    assert not first.repeated and second.repeated and second.repetition == 1.0
-
-
-async def test_repl_rewrites_a_recycled_reply_once(chat, monkeypatch, tmp_path):
-    from chatclient.i18n import Translator
-    from chatclient.paths import resolve_paths
-    from chatclient.ui.repl import Repl
-
-    char = chat.store.add_character("ai", ALPHA)
-    chat.new_session(model="echo:echo", character_id=char.id)
-    fresh = "Joy grabs her bag and we walk out into the cold night air together, laughing."
-    prompts = scripted(monkeypatch, [LOOP, LOOP, fresh])
-    paths = resolve_paths(tmp_path)
-    paths.ensure()
-    repl = Repl(chat, Translator("en"), paths)
-    await repl.reply(lambda r: chat.send("i won't fail you", r))
-    await repl.reply(lambda r: chat.send("don't worry", r))
-    assert chat.last_reply().content == fresh
-    assert "Your draft repeated earlier replies" in prompts[-1]
-    sibs, _ = chat.alternatives()
-    assert [m.content for m in sibs] == [LOOP, fresh]  # the repeat is kept (/prev)
-
-
-async def test_rewriting_can_be_turned_off(chat, monkeypatch, tmp_path):
-    from chatclient.i18n import Translator
-    from chatclient.paths import resolve_paths
-    from chatclient.ui.repl import Repl
-
-    chat.config.roleplay.rewrite_repeats = False
-    char = chat.store.add_character("ai", ALPHA)
-    chat.new_session(model="echo:echo", character_id=char.id)
-    scripted(monkeypatch, [LOOP, LOOP])
     paths = resolve_paths(tmp_path)
     paths.ensure()
     repl = Repl(chat, Translator("en"), paths)
     await repl.reply(lambda r: chat.send("a", r))
     await repl.reply(lambda r: chat.send("b", r))
-    assert chat.last_reply().content == LOOP
+    assert len(prompts) == 2 and chat.last_reply().content == LOOP
+    assert all("My breath hitches" not in p for p in prompts)  # never quoted back
+
+
+async def test_turn_result_has_no_repetition_any_more():
+    assert not hasattr(TurnResult(), "repetition")
 
 
 def test_example_lines_are_capped():

@@ -1,7 +1,8 @@
 """Chat orchestration: sessions, sending, streaming, regenerate/undo.
 
 UI-independent. The REPL (or any future front end) drives it and renders the
-``StreamEvent``s it yields.
+``StreamEvent``s it yields. One model call per turn: memory adds what it found by
+code, so a reply waits for nothing but the chat model.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 
 from chatclient.characters import (
     DEFAULT_USER_NAME,
@@ -29,7 +31,6 @@ from chatclient.characters import (
     set_card_content,
 )
 from chatclient.config import Config
-from chatclient.core import freshness, refusal
 from chatclient.core.context import BuiltContext, StoryPart, build_context
 from chatclient.providers.base import (
     ChatMessage,
@@ -56,14 +57,16 @@ DEFAULT_PERSONA_KEY = "default_persona"
 REMOVED_BUILTINS_KEY = "removed_builtin_characters"
 CONTENT_KEY = "content_mode"
 CONTENT_MODES = ("standard", "mature")
-FALLBACK_KEY = "refusal_fallback"
-
-DIRECTION_HEADER = "Private direction for this one reply only (never quote or mention it): "
 
 CONTINUE_NOTE = (
     "[Continue your previous reply exactly where it stopped. Do not repeat or summarise "
     "what you already wrote, and do not add any preface; write only the continuation.]"
 )
+
+# Stop reasons providers use when they block or decline a reply (lower-cased).
+REFUSAL_STOPS = {"refusal", "content_filter", "safety", "prohibited_content", "blocklist", "spii"}
+
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
 
 # name → parser for /set
 PARAM_TYPES: dict[str, type] = {
@@ -113,14 +116,7 @@ class TurnResult:
     cancelled: bool = False
     context: BuiltContext | None = None
     recalled: int = 0  # memories / quotes / day summaries brought into this turn
-    conflicts: int = 0  # contradictions the character was asked to bring up
-    refused: bool = False  # the model declined (provider signal or the utility model's call)
-    repetition: float = 0.0  # share of the reply recycled from recent replies (0..1)
-    direction: str = ""  # the brief's private note this reply was written under
-
-    @property
-    def repeated(self) -> bool:
-        return self.repetition >= freshness.REPEAT_THRESHOLD
+    refused: bool = False  # the provider said the model declined (its stop reason)
 
     @property
     def elapsed(self) -> float:
@@ -129,13 +125,6 @@ class TurnResult:
     @property
     def time_to_first_token(self) -> float | None:
         return None if self.first_token_at is None else self.first_token_at - self.started
-
-
-@dataclass
-class Retry:
-    reason: str  # "refusal" | "repeat"
-    model: str  # who writes the new version
-    start: Callable[[TurnResult], AsyncIterator[StreamEvent]]
 
 
 class ChatService:
@@ -151,15 +140,16 @@ class ChatService:
         self.registry = registry
         self.memory = memory
         self.session: Session | None = None
-        self.last_direction = ""  # the brief's private note for the latest reply (/direction)
-        self._direction_session: int | None = None  # the session last_direction belongs to
-        self._direction_owner: tuple[int, int] | None = None  # (session id, reply id) it was for
+        # What the model was last sent, for /prompt: (session id, messages)
+        self._last_prompt: tuple[int, list[ChatMessage]] | None = None
 
-    def current_direction(self) -> str:
-        """The last direction, only if it was written in the session that is open now
-        (it may come from a private chat, so it never shows in another one)."""
+    def last_prompt(self) -> list[ChatMessage]:
+        """The messages of the latest request, only if it was made in the session that is
+        open now (it may come from a private chat, so it never shows in another one)."""
         s = self.session
-        return self.last_direction if s is not None and s.id == self._direction_session else ""
+        if s is None or self._last_prompt is None or self._last_prompt[0] != s.id:
+            return []
+        return self._last_prompt[1]
 
     # ── sessions ────────────────────────────────────────────────────────────
 
@@ -357,16 +347,26 @@ class ChatService:
                 self.store.library.write_memory(self.store, char)  # drop it from the file too
         self.refresh()
 
-    def reminder(self) -> str | None:
+    def reminder(self, ref: ModelRef | None) -> str:
+        """The one line next to the newest message (the card's own note, else a short
+        default for local models, which drift more), or ""."""
         char = self.character()
-        if char is None or not self.config.roleplay.reminder:
-            return None
+        mode = self.config.roleplay.reminder
+        if char is None or mode == "off":
+            return ""
         persona = self.persona()
-        note = compile_reminder(char.card, persona.card if persona else None)
-        if self.content_mode() == "mature":
-            # Small models follow this note more than the system prompt.
-            note += f" Mature content is on: go where {self.user_name()} takes the story, with no refusing, moralising or changing the subject."
-        return note
+        default = mode == "on" or (ref is not None and self.is_local(ref))
+        return compile_reminder(char.card, persona.card if persona else None, default)
+
+    def is_local(self, ref: ModelRef) -> bool:
+        """A model running on this machine: Ollama, or a server on localhost."""
+        pc = self.registry.configs.get(ref.provider)
+        if pc is None:
+            return False
+        if pc.type == "ollama":
+            return True
+        host = urlparse(pc.base_url or "").hostname or ""
+        return host in LOCAL_HOSTS
 
     def set_system_prompt(self, text: str | None) -> None:
         self.store.update_session(self.require_session().id, system_prompt=text or None)
@@ -426,13 +426,12 @@ class ChatService:
             yield ev
 
     async def regenerate(
-        self, result: TurnResult, model: str | None = None, fresh: bool = False
+        self, result: TurnResult, model: str | None = None
     ) -> AsyncIterator[StreamEvent]:
         """Produce a new reply to the latest user message (old reply stays as a branch).
 
         ``model`` ("provider:model") writes this one version with another model, without
         changing the session's model, e.g. to compare how two models handle a scene.
-        ``fresh``: the current reply recycled earlier ones; ask for something new.
         """
         if model:
             self.registry.get(parse_model_ref(model).provider)  # fail before touching history
@@ -446,10 +445,9 @@ class ChatService:
             parent = head  # the last attempt failed, so the user message is the head
         if parent is None or parent.role != "user":
             raise ChatError("nothing to regenerate")
-        rewrite_of = head.content if fresh and head.role == "assistant" else None
         self.store.update_session(s.id, head_message_id=parent.id)
         self.refresh()
-        async for ev in self._generate(parent, result, model=model, rewrite_of=rewrite_of):
+        async for ev in self._generate(parent, result, model=model):
             yield ev
 
     def alternatives(self) -> tuple[list[Message], int]:
@@ -556,17 +554,10 @@ class ChatService:
         if ref is None:
             raise ChatError("no model selected")
         params = self.gen_params()
-        ctx = await self._context(head, ref, params, reminder=False)
+        ctx = await self._context(head, ref, params)
         # Not every API allows prefilling the assistant's turn, so ask with a note instead.
-        note = CONTINUE_NOTE
-        if (
-            self._direction_owner == (self.require_session().id, head.id)
-            and self.current_direction()
-        ):
-            # the same reply going on keeps its direction; never one from another chat or turn
-            note = f"{DIRECTION_HEADER}{self.last_direction}\n\n{note}"
-            result.direction = self.last_direction
-        ctx.messages.append(ChatMessage("user", note))
+        ctx.messages.append(ChatMessage("user", CONTINUE_NOTE))
+        self._last_prompt = (self.require_session().id, ctx.messages)
         before = head.content
 
         def save(truncated: bool) -> None:
@@ -588,48 +579,43 @@ class ChatService:
         ref: ModelRef,
         params: GenParams,
         *,
-        reminder: bool = True,
         result: TurnResult | None = None,
-        extra_note: str | None = None,
     ) -> BuiltContext:
+        """The request for a reply to ``last``. Only when ``last``
+        is the user's new message does anything go next to it: what memory found, a
+        break in time, the reminder line."""
         budget = self.context_budget(ref, params)
         today = local_day(utcnow(), self.store.tz, self.store.day_boundary)
-        note = self.reminder() if reminder else None
-        if note is not None and last.role == "user":
-            if extra_note:  # a rewrite after a recycled reply
-                note = f"{note} {extra_note}".strip()
-            if gap := self._time_gap_note(last):
-                note = f"{note}\n\n{gap}"
         system = self.effective_system_prompt()
         story: list[StoryPart] = []
+        background: list[str] = []
         if self.memory is not None:
             branch = self.store.branch(last.id)  # full branch: memory checks what is current
             query = last.content if last.role == "user" else ""
             visible = self._likely_visible(branch, budget, system)
-            # refresh: background memory work may have updated the scene since
-            mem = await self.memory.prepare(
-                self.refresh(), query, branch, visible, self.content_mode()
-            )
+            mem = await self.memory.prepare(self.refresh(), query, branch, visible)
             story = mem.story
-            if mem.note:
-                note = f"{note}\n\n{mem.note}" if note else mem.note
-            direction = mem.direction if self.character() is not None else ""
-            if direction:
-                # Last, so it sits right next to the newest message.
-                block = DIRECTION_HEADER + direction
-                note = f"{note}\n\n{block}" if note else block
-            if query:  # a continuation has no brief and keeps the last one
-                self.last_direction = direction
-                self._direction_session = self.require_session().id
-            if result is not None:
-                result.direction = direction
+            if query and mem.background:
+                background.append(mem.background)
             if result is not None:
                 result.recalled = mem.recall.count
-                result.conflicts = len(mem.conflicts)
             history = branch[-500:]
         else:
             history = self.store.branch(last.id, limit=500)
-        return build_context(system, history, budget, today, reminder=note, story=story)
+        if last.role == "user":
+            if gap := self._time_gap_note(last):
+                background.append(gap)
+            if line := self.reminder(ref):
+                background.append(line)
+        return build_context(
+            system,
+            history,
+            budget,
+            today,
+            background="\n\n".join(background) or None,
+            story=story,
+            user_name=self.user_name(),
+        )
 
     def _time_gap_note(self, user_msg: Message) -> str:
         """A fact for the character when the user comes back after a while ("it has been
@@ -646,24 +632,9 @@ class ChatService:
             return ""
         when = to_local(from_iso(before.created_at), self.store.tz)
         return (
-            f"Time has passed: the previous message in this conversation was "
-            f"{_duration(gap)} ago ({when:%A %d %B, %H:%M}). {self.user_name()} is writing "
-            "now; the scene may have moved on."
+            f"The previous message in this conversation was {_duration(gap)} ago "
+            f"({when:%A %d %B, %H:%M}); the scene may have moved on since."
         )
-
-    async def prefetch_memory(self, draft: str) -> None:
-        """Prepare memory for a message that is still being typed, so that pressing
-        Enter doesn't wait for it."""
-        if self.memory is None or not draft.strip() or draft.lstrip().startswith("/"):
-            return
-        s = self.refresh()
-        ref = self.model_ref()
-        if ref is None:
-            return
-        budget = self.context_budget(ref, self.gen_params())
-        branch = self.store.branch(s.head_message_id) if s.head_message_id else []
-        visible = self._likely_visible(branch, budget, self.effective_system_prompt())
-        await self.memory.prefetch(s, draft, branch, visible, self.content_mode())
 
     def _likely_visible(self, branch: list[Message], budget: int, system: str) -> set[int]:
         """Messages that will be in the prompt verbatim (so recall doesn't repeat them).
@@ -686,34 +657,20 @@ class ChatService:
             except Exception:  # memory upkeep must never break chatting
                 log.exception("scheduling memory work failed")
 
-    def _earlier_replies(self, user_msg: Message) -> list[str]:
-        """The character's latest replies before this turn, newest first."""
-        branch = self.store.branch(user_msg.id, limit=freshness.RECENT_REPLIES * 2 + 1)
-        return [m.content for m in reversed(branch) if m.role == "assistant"][
-            : freshness.RECENT_REPLIES
-        ]
-
     async def _generate(
         self,
         user_msg: Message,
         result: TurnResult,
         model: str | None = None,
-        rewrite_of: str | None = None,
     ) -> AsyncIterator[StreamEvent]:
         ref = parse_model_ref(model) if model else self.model_ref()
         if ref is None:
             raise ChatError("no model selected")
         self.registry.get(ref.provider)  # validates a one-off model's provider
         params = self.gen_params()
-        earlier = self._earlier_replies(user_msg)
-        extra = None
-        if rewrite_of is not None:
-            # A rewrite after a recycled reply: say so, and loosen sampling a little.
-            extra = freshness.rewrite_note(rewrite_of, self.user_name())
-            params.temperature = min((params.temperature or 0.8) + 0.2, 1.3)
-            params.repetition_penalty = max(params.repetition_penalty or 1.0, 1.15)
-        ctx = await self._context(user_msg, ref, params, result=result, extra_note=extra)
+        ctx = await self._context(user_msg, ref, params, result=result)
         result.context = ctx
+        self._last_prompt = (user_msg.session_id, ctx.messages)
 
         def save(truncated: bool) -> None:
             self._save_reply(user_msg, result, ref, truncated=truncated)
@@ -722,62 +679,13 @@ class ChatService:
 
         async for ev in self._stream(ref, ctx.messages, params, result, save):
             yield ev
-        if result.message is not None and result.direction:
-            self._direction_owner = (result.message.session_id, result.message.id)
-        result.repetition = freshness.repetition(result.text, earlier)
-        await self._check_refusal(user_msg, result)
-        self._after_reply()  # after the check: memory skips a declined reply
-
-    async def _check_refusal(self, user_msg: Message, result: TurnResult) -> None:
-        if refusal.stopped_as_refusal(result.finish_reason):
+        if (result.finish_reason or "").lower() in REFUSAL_STOPS:
             result.refused = True
-        elif self.refusal_fallback() and refusal.worth_checking(result.text):
-            # Only worth a model call when there is somewhere to send the turn. A private
-            # session's text goes to no model but the one already chatting.
-            try:
-                ref = self.model_ref() if self.require_session().private else self.utility_ref()
-                if ref is None:
-                    return
-                provider = self.registry.get(ref.provider)
-            except Exception:
-                return
-            result.refused = await refusal.model_says_refused(
-                provider, ref.model, user_msg.content, result.text
-            )
-        if result.refused and result.message is not None:
-            meta = {**(result.message.meta or {}), "refused": True}
-            self.store.set_message_meta(result.message.id, meta)
-            result.message = self.store.get_message(result.message.id)
-
-    def utility_ref(self) -> ModelRef:
-        spec = utility_spec(self.store, self.config, self.require_session().model)
-        if not spec:
-            raise ChatError("no model selected")
-        return parse_model_ref(spec)
-
-    def next_attempt(self, result: TurnResult, done: set[str]) -> Retry | None:
-        """After a reply: should this turn be written again, and how? (Same rules for
-        every front end.) ``done`` collects the reasons already tried this turn."""
-        if result.cancelled or not result.text:
-            return None
-        fallback = self.refusal_fallback()
-        if result.refused and fallback and fallback != result.model and "refusal" not in done:
-            # The model declined: the fallback writes this turn instead (the declined
-            # version stays as an alternative).
-            done.add("refusal")
-            return Retry("refusal", fallback, lambda r: self.regenerate(r, model=fallback))
-        rewrite = self.config.roleplay.rewrite_repeats and self.character() is not None
-        if result.repeated and not result.refused and rewrite and "repeat" not in done:
-            # Mostly recycled from earlier replies: ask once for a new one. Only in
-            # stories: in a plain chat the same question may rightly get the same answer.
-            done.add("repeat")
-            one_off = result.model if result.model != self.require_session().model else None
-            return Retry(
-                "repeat",
-                result.model,
-                lambda r: self.regenerate(r, model=one_off, fresh=True),
-            )
-        return None
+            if result.message is not None:
+                meta = {**(result.message.meta or {}), "refused": True}
+                self.store.set_message_meta(result.message.id, meta)
+                result.message = self.store.get_message(result.message.id)
+        self._after_reply()  # after the check: memory skips a declined reply
 
     def utility_model(self) -> str | None:
         """The model doing memory work for this session (see chatclient.utility)."""
@@ -791,19 +699,6 @@ class ChatService:
             self.registry.get(ref.provider)  # validates the provider
             spec = str(ref)
         self.store.kv_set(UTILITY_KEY, spec or "")
-
-    def refusal_fallback(self) -> str | None:
-        """The model to rewrite a declined reply with: /fallback, else [models]."""
-        saved = self.store.kv_get(FALLBACK_KEY)
-        if saved is not None:
-            return saved or None
-        return self.config.models.refusal_fallback or None
-
-    def set_refusal_fallback(self, spec: str | None) -> None:
-        if spec:
-            self.registry.get(parse_model_ref(spec).provider)  # validates the provider
-            spec = str(parse_model_ref(spec))
-        self.store.kv_set(FALLBACK_KEY, spec or "")
 
     async def _stream(
         self,

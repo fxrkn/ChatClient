@@ -140,25 +140,23 @@ async def test_characters_sessions_and_versions(client, chat):
     assert sessions[0]["character"]["name"] == "Alpha" and "messages" in sessions[0]
 
 
-async def test_a_repeated_reply_is_rewritten_with_a_retry_event(client, chat, monkeypatch):
-    loop_text = (
-        "My breath hitches, a sharp intake that feels too loud in the quiet room. I stare at "
-        "your lips, the red mark on my paper blurring in my vision."
-    )
-    replies = iter([loop_text, loop_text, "We walk out into the cold night air together."])
-
+async def test_one_reply_per_send_and_the_prompt_can_be_read(client, chat, monkeypatch):
     async def model(self, model, messages, params):
-        yield StreamEvent(text=next(replies))
+        yield StreamEvent(text="Same words again and again, the very same words.")
 
     monkeypatch.setattr(EchoProvider, "stream_chat", model)
     chat.store.add_character("ai", ALPHA)
     await client.call("session.new", character="Alpha")
+    assert (await client.call("prompt.last"))["result"] == {"messages": []}
     await client.wait(client.start("send", text="a"))
     rid = client.start("send", text="b")
     msg = await client.wait(rid)
-    (retry,) = [e for e in client.events(rid) if e["event"] == "retry"]
-    assert retry["reason"] == "repeat" and retry["repetition"] == 1.0
-    assert msg["result"]["message"]["content"].startswith("We walk out")
+    assert [e["event"] for e in client.events(rid)] == ["start", "token"]  # no rewrite
+    result = msg["result"]
+    assert "direction" not in result and "repetition" not in result
+    assert (await client.call("draft", text="typing…"))["result"] == {}  # kept, does nothing
+    sent = (await client.call("prompt.last"))["result"]["messages"]
+    assert sent[0]["role"] == "system" and sent[-1] == {"role": "user", "content": "b"}
 
 
 async def test_panel_without_a_character(client):

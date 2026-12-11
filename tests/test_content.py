@@ -6,11 +6,10 @@ import pytest
 from tests.conftest import ALPHA
 
 from chatclient.config import Config, MemoryConfig, ProviderConfig
-from chatclient.core import refusal
 from chatclient.core.chat import ChatError, ChatService, TurnResult
 from chatclient.memory.engine import MemoryEngine
 from chatclient.memory.repo import Scope
-from chatclient.providers.base import ProviderError, StreamEvent
+from chatclient.providers.base import StreamEvent
 from chatclient.providers.echo import EchoProvider
 from chatclient.providers.registry import ProviderRegistry
 
@@ -81,10 +80,7 @@ async def test_private_session_does_no_memory_work(mem):
     chat.set_private(True)
     await say(chat, "a secret")
     assert engine.repo.next_job() is None  # nothing queued
-    # only the director's brief runs (no search results in it); no memory job of any kind
-    briefs = [s for s in seen if "memory brief" in s]
-    assert all("(none found)" in s for s in briefs)
-    assert not any('{"memories"' in s or "story so far" in s for s in seen)
+    assert seen == ["a secret"]  # the reply, and no memory work of any kind
     assert chat.refresh().private
 
 
@@ -113,36 +109,22 @@ async def test_private_sessions_are_not_searched_or_indexed(mem):
 
 
 # ── declined replies ────────────────────────────────────────────────────────
+# Only the provider's own signal counts: no model is asked to judge a reply.
 
 
-def test_provider_stop_reasons():
-    assert refusal.stopped_as_refusal("refusal")
-    assert refusal.stopped_as_refusal("CONTENT_FILTER")
-    assert not refusal.stopped_as_refusal("stop")
-    assert refusal.parse_verdict(" Yes.") is True
-    assert refusal.parse_verdict("no") is False
-    assert refusal.parse_verdict("maybe") is None
-
-
-def fake_model(monkeypatch, *, finish=None, judge="no"):
+def fake_model(monkeypatch, *, finish=None):
     calls: list[tuple[str, str]] = []
 
     async def model(self, model, messages, params):
-        prompt = messages[-1].content
-        calls.append((model, prompt))
-        if "Answer with one word: yes or no" in prompt:
-            yield StreamEvent(text=judge)
-        elif model == "other":
-            yield StreamEvent(text="*Alpha goes on with the story.*")
-        else:
-            yield StreamEvent(text="I can't continue this.", finish_reason=finish)
+        calls.append((model, messages[-1].content))
+        yield StreamEvent(text="I can't continue this.", finish_reason=finish)
 
     monkeypatch.setattr(EchoProvider, "stream_chat", model)
     return calls
 
 
 async def test_a_provider_refusal_is_marked_and_skipped_by_memory(chat, monkeypatch):
-    fake_model(monkeypatch, finish="content_filter")
+    fake_model(monkeypatch, finish="CONTENT_FILTER")
     r = await say(chat, "hello")
     assert r.refused and r.message.meta["refused"] is True
     # memory never reads a declined reply as part of the story
@@ -151,78 +133,20 @@ async def test_a_provider_refusal_is_marked_and_skipped_by_memory(chat, monkeypa
     assert [text for *_, text in lines] == ["hello"]
 
 
-async def test_soft_refusal_is_judged_by_a_model_only_with_a_fallback(chat, monkeypatch):
-    calls = fake_model(monkeypatch, judge="yes")
+async def test_a_soft_refusal_is_just_a_reply(chat, monkeypatch):
+    calls = fake_model(monkeypatch, finish="stop")
     r = await say(chat, "hello")
-    assert not r.refused and len(calls) == 1  # no fallback set: no extra model call
-    chat.set_refusal_fallback("echo:other")
-    r = await say(chat, "hello again")
-    assert r.refused and "Answer with one word" in calls[-1][1]
+    assert not r.refused and len(calls) == 1  # /regen or /model is the user's call
 
 
-async def test_long_replies_are_not_checked(chat, monkeypatch):
-    calls = fake_model(monkeypatch, judge="yes")
-    chat.set_refusal_fallback("echo:other")
+def test_mature_adds_nothing_next_to_the_message(chat):
+    from chatclient.providers.registry import parse_model_ref
 
-    async def long_reply(self, model, messages, params):
-        calls.append((model, messages[-1].content))
-        yield StreamEvent(text="word " * 400)
-
-    monkeypatch.setattr(EchoProvider, "stream_chat", long_reply)
-    r = await say(chat, "hello")
-    assert not r.refused and len(calls) == 1
-
-
-async def test_repl_hands_a_declined_turn_to_the_fallback(chat, monkeypatch, tmp_path):
-    from chatclient.i18n import Translator
-    from chatclient.paths import resolve_paths
-    from chatclient.ui.repl import Repl
-
-    fake_model(monkeypatch, finish="refusal")
-    chat.set_refusal_fallback("echo:other")
-    paths = resolve_paths(tmp_path)
-    paths.ensure()
-    repl = Repl(chat, Translator("en"), paths)
-    await repl.reply(lambda r: chat.send("hello", r))
-    head = chat.last_reply()
-    assert head.model == "echo:other" and "goes on" in head.content
-    sibs, _ = chat.alternatives()
-    assert [m.meta.get("refused", False) for m in sibs] == [True, False]  # kept, see /prev
-    assert chat.require_session().model == "echo:echo"  # the session keeps its model
-
-
-def test_fallback_setting(chat):
-    assert chat.refusal_fallback() is None
-    chat.set_refusal_fallback("echo:other")
-    assert chat.refusal_fallback() == "echo:other"
-    chat.set_refusal_fallback(None)
-    assert chat.refusal_fallback() is None
-    with pytest.raises(ProviderError):
-        chat.set_refusal_fallback("nosuchprovider:x")
-
-
-def test_mature_also_goes_into_the_story_note(chat):
     char = chat.store.add_character("ai", ALPHA)
     chat.new_session(model="echo:echo", character_id=char.id)
-    assert "Mature content is on" not in chat.reminder()
     chat.set_content_mode("mature")
-    assert "Mature content is on" in chat.reminder()
-
-
-def test_brief_note_cannot_steer_a_turn_that_is_not_about_the_past(mem):
-    from chatclient.memory.engine import Recall
-    from chatclient.memory.tasks import Brief, BriefClaim
-
-    chat, engine, _seen = mem
-    s = chat.require_session()
-    steer = Brief(about_past=False, note="Alpha prefers silence; finish the pizza first.")
-    assert "Memory note" not in engine.format_note(s, Recall(brief=steer))
-    fix = Brief(
-        about_past=True,
-        claims=[BriefClaim(claim="we ate taco", status="unsupported")],
-        note="Only pizza was eaten.",
-    )
-    assert "Memory note: Only pizza was eaten." in engine.format_note(s, Recall(brief=fix))
+    assert "Content setting: mature" in chat.effective_system_prompt()  # stated once, there
+    assert "ature" not in chat.reminder(parse_model_ref("echo:echo"))
 
 
 def test_a_character_keeps_its_own_content_setting(chat):
@@ -242,17 +166,12 @@ def test_a_character_keeps_its_own_content_setting(chat):
     assert chat.content_mode() == "standard"  # the default did not change
 
 
-def test_who_leads_is_a_per_character_choice(chat):
-    from chatclient.characters import Card, card_initiative, set_card_initiative
+def test_who_leads_is_written_into_the_card():
+    from chatclient.char_builder import WizardAnswers, build_card
 
-    card = Card(name="Kai", description="adult")
-    kai = chat.store.add_character("ai", card)
-    chat.new_session(model="echo:echo", character_id=kai.id)
-    base = chat.effective_system_prompt()
-    assert card_initiative(card) == "balanced"
-    set_card_initiative(card, "lead")
-    chat.store.update_character(kai.id, card)
-    assert card_initiative(card) == "lead"
-    # the setting no longer reaches the system prompt: the director weighs it instead
-    assert chat.effective_system_prompt() == base
-    assert "take the lead" not in base and "follows" not in base
+    lead = build_card(WizardAnswers(name="Kai", initiative="lead"), "en")
+    assert "Takes the initiative" in lead.personality  # visible and editable, no hidden flag
+    follow = build_card(WizardAnswers(name="Kai", initiative="follow"), "tr")
+    assert "{{user}}'ın yönlendirmesine bırakır" in follow.personality
+    balanced = build_card(WizardAnswers(name="Kai"), "en")
+    assert "initiative" not in balanced.personality.lower()

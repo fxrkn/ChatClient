@@ -86,39 +86,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "[the model declined to answer — try /regen or another model]",
         "tr": "[model yanıt vermeyi reddetti — /regen ya da başka bir model deneyin]",
     },
-    "refusal_fallback": {
-        "en": "{old} declined; {new} is writing this reply instead (the declined one: /prev).",
-        "tr": "{old} reddetti; bu yanıtı {new} yazıyor (reddedilen sürüm: /prev).",
-    },
-    "director_failing": {
-        "en": "The director isn't working: {error} (/utility to change the model).",
-        "tr": "Yönlendirme çalışmıyor: {error} (modeli değiştirmek için /utility).",
-    },
-    "direction_why_failed": {
-        "en": "No direction: the last brief failed ({error}). /utility changes the model.",
-        "tr": "Yönlendirme yok: son brif başarısız oldu ({error}). Modeli /utility ile değiştirin.",
-    },
-    "direction_why_memory_off": {
-        "en": "No direction: memory is switched off, and the direction comes with its brief.",
-        "tr": "Yönlendirme yok: hafıza kapalı, yönlendirme brifle birlikte gelir.",
-    },
-    "direction_why_brief_off": {
-        "en": "No direction: the brief is switched off ([memory] brief = false).",
-        "tr": "Yönlendirme yok: brif kapalı ([memory] brief = false).",
-    },
-    "direction_why_no_character": {
-        "en": "No direction: there is no character in this chat.",
-        "tr": "Yönlendirme yok: bu sohbette karakter yok.",
-    },
     "memory_struggling": {
         "en": "Memory work keeps failing ({error}). The model may not manage it: set another "
         "one as [models] utility in the config, or see /memory status.",
         "tr": "Hafıza işleri sürekli başarısız oluyor ({error}). Model bunu beceremiyor "
         "olabilir: ayarlarda [models] utility olarak başka bir model seçin ya da /memory status.",
-    },
-    "rewrite_repeat": {
-        "en": "That reply repeated {pct} of earlier ones; writing a fresh one (the repeat: /prev).",
-        "tr": "Bu yanıt öncekilerin {pct} kadarını tekrarladı; yenisi yazılıyor (tekrar eden: /prev).",
     },
     "private_on": {
         "en": "Private session: nothing here is remembered, indexed or recalled elsewhere. "
@@ -303,14 +275,6 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "Memory work uses the chat model ({model}). Set another: /utility provider:model",
         "tr": "Hafıza işleri sohbet modeliyle ({model}) yapılıyor. Başkasını seçin: /utility sağlayıcı:model",
     },
-    "fallback_set": {
-        "en": "Declined replies are rewritten by {model}.",
-        "tr": "Reddedilen yanıtları {model} yeniden yazar.",
-    },
-    "fallback_off": {
-        "en": "No fallback for declined replies (set one: /fallback provider:model).",
-        "tr": "Reddedilen yanıtlar için yedek model yok (ayarla: /fallback sağlayıcı:model).",
-    },
     "truncated_len": {
         "en": "[reply hit max_tokens — raise it with /set max_tokens N]",
         "tr": "[yanıt max_tokens sınırına ulaştı — /set max_tokens N ile artırın]",
@@ -479,10 +443,6 @@ STRINGS: dict[str, dict[str, str]] = {
     "q_initiative": {
         "en": "Who leads the story with {name}?",
         "tr": "{name} ile hikâyeyi kim yönlendirsin?",
-    },
-    "char_lead": {
-        "en": "{name} leads: {mode}  (/char lead follow|balanced|lead)",
-        "tr": "{name} yönlendirme: {mode}  (/char lead follow|balanced|lead)",
     },
     "q_themes": {
         "en": "Which themes should the story explore?",
@@ -761,7 +721,6 @@ STRINGS: dict[str, dict[str, str]] = {
         "tr": "Hazır. Bir mesaj yazın ya da neler yapabileceğinizi görmek için Ctrl+P'ye basın.",
     },
     "recalled_n": {"en": "remembered {n}", "tr": "{n} anı"},
-    "conflict_noted": {"en": "⚠ {n} contradiction noted", "tr": "⚠ {n} çelişki fark edildi"},
     "conflicts_none": {"en": "No contradictions found.", "tr": "Çelişki bulunmadı."},
     "memory_outdated": {"en": "outdated", "tr": "eskidi"},
     "semantic_status": {
@@ -818,14 +777,13 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "Usage: /recall <what to look for>   e.g. /recall what did we do yesterday",
         "tr": "Kullanım: /recall <ne aranacak>   örn. /recall dün ne yaptık",
     },
-    "recall_date": {"en": "dates: {range}", "tr": "tarihler: {range}"},
-    "recall_no_brief": {
-        "en": "(no brief: the utility model is off or unavailable; showing search results)",
-        "tr": "(brif yok: yardımcı model kapalı ya da ulaşılamıyor; arama sonuçları gösteriliyor)",
+    "prompt_none": {
+        "en": "Nothing sent yet in this chat.",
+        "tr": "Bu sohbette henüz modele bir şey gönderilmedi.",
     },
-    "direction_none": {
-        "en": "No direction yet (it comes with the memory brief, in a character chat).",
-        "tr": "Henüz yönlendirme yok (karakter sohbetinde hafıza brifiyle birlikte gelir).",
+    "prompt_size": {
+        "en": "{n} messages, about {tokens} tokens.",
+        "tr": "{n} mesaj, yaklaşık {tokens} token.",
     },
     "scene_none": {
         "en": "No scene recorded yet (it updates as you chat).",
@@ -897,7 +855,6 @@ COMMAND_DOCS: tuple[CommandDoc, ...] = (
     CommandDoc("/char show", "", "show the current character's card", "mevcut karakterin kartını göster"),
     CommandDoc("/char edit", "", "edit the current character", "mevcut karakteri düzenle"),
     CommandDoc("/char color", "<#rrggbb|auto>", "set the character's name colour", "karakterin isim rengini ayarla"),
-    CommandDoc("/char lead", "<follow|balanced|lead>", "who drives the story: you, both, or the character", "hikâyeyi kim yönlendirsin: sen, ikiniz ya da karakter"),
     CommandDoc("/char ai", "<field>", "let the AI rewrite a field (first_mes, mes_example, description)", "bir alanı AI'a yazdır (first_mes, mes_example, description)", "<alan>"),
     CommandDoc("/char import", "<file>", "import a character (.zip with chats & memory, or a .json/.png card)", "karakter içe aktar (sohbet ve hafızalı .zip ya da .json/.png kart)", "<dosya>"),
     CommandDoc("/char export", "", "save a character as .zip with chats & memory (/char export <name> card: the card only)", "karakteri sohbet ve hafızasıyla .zip olarak kaydet (/char export <ad> card: yalnızca kart)"),
@@ -906,7 +863,7 @@ COMMAND_DOCS: tuple[CommandDoc, ...] = (
     CommandDoc("/recall", "<text>", "test what would be remembered, e.g. /recall yesterday", "neyin hatırlanacağını dene, örn. /recall dün", "<metin>"),
     CommandDoc("/day", "", "what happened on a day (/day yesterday, /day 12 October)", "bir günde ne oldu (/day dün, /day 12 Ekim)"),
     CommandDoc("/summary", "", "the story so far", "hikâye şimdiye kadar"),
-    CommandDoc("/direction", "", "the private note the last reply was written under", "son yanıtın yazıldığı özel yönlendirme notu"),
+    CommandDoc("/prompt", "", "exactly what the model was sent for the last reply", "son yanıt için modele tam olarak ne gönderildi"),
     CommandDoc("/scene", "", "current scene: place, time, mood, relationship", "mevcut sahne: yer, zaman, ruh hâli, ilişki"),
     CommandDoc("/persona", "", "tell characters who you are (/persona set · export · import <file>)", "karakterlere kim olduğunuzu anlatın (/persona set · export · import <dosya>)"),
     CommandDoc("/system", "", "show or set this session's system prompt", "bu oturumun sistem istemini göster/ayarla"),
@@ -915,7 +872,6 @@ COMMAND_DOCS: tuple[CommandDoc, ...] = (
     CommandDoc("/layout", "[inline|panel|width <n>]", "one column, or the chat with a character panel beside it", "tek sütun ya da sohbetin yanında karakter paneli"),
     CommandDoc("/private", "[on|off]", "private session: no memory, no indexing", "gizli oturum: hafıza ve indeksleme yok"),
     CommandDoc("/content", "[standard|mature]", "content setting (mature: adult fiction, no lectures)", "içerik ayarı (mature: yetişkin kurgu, ahlak dersi yok)"),
-    CommandDoc("/fallback", "[provider:model|off]", "model that rewrites declined replies", "reddedilen yanıtları yeniden yazan model"),
     CommandDoc("/pic", "[what to show] [+tags]", "draw the current scene (in the background)", "o anki sahneyi çiz (arka planda)"),
     CommandDoc("/pic setup", "[workflow.json]", "set up pictures: local ComfyUI or an online model (a wizard); with a file: use your own ComfyUI workflow", "resimleri kur: yerel ComfyUI ya da çevrimiçi model (sihirbaz); dosyayla: kendi ComfyUI workflow'unuz", "[workflow.json]"),
     CommandDoc("/pic show", "", "show the latest picture again", "son resmi tekrar göster"),

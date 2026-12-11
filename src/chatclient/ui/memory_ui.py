@@ -12,6 +12,7 @@ from rich.text import Text
 
 from chatclient.core.chat import ChatError
 from chatclient.memory.engine import LAST_OK_KEY
+from chatclient.text import estimate_tokens
 
 if TYPE_CHECKING:
     from chatclient.memory.engine import MemoryEngine
@@ -21,7 +22,6 @@ log = logging.getLogger(__name__)
 
 MEMORY_SUBCOMMANDS = ("list", "add", "pin", "unpin", "delete", "conflicts", "status", "run")
 WORKER_IDLE_SECONDS = 1.5
-PREFETCH_PAUSE = 0.8  # seconds without typing before the brief is prepared
 
 
 class MemoryCommands:
@@ -40,7 +40,7 @@ class MemoryCommands:
             return
         while self.running:
             await asyncio.sleep(WORKER_IDLE_SECONDS)
-            if self.streaming or self.prefetch_running():
+            if self.streaming:
                 continue
             self.job_task = asyncio.ensure_future(engine.run_next())
             try:
@@ -63,57 +63,6 @@ class MemoryCommands:
     def interrupt_memory_job(self: Repl) -> None:
         if self.job_task is not None and not self.job_task.done():
             self.job_task.cancel()
-
-    # ── preparing memory while the user types ───────────────────────────────
-
-    def prefetch_running(self: Repl) -> bool:
-        return self.prefetch_task is not None and not self.prefetch_task.done()
-
-    def schedule_prefetch(self: Repl, text: str) -> None:
-        """Called on every keystroke: after a short pause, prepare the brief for the draft.
-        Typing on cancels and restarts it; an emptied box (e.g. after Enter) leaves a
-        running preparation alone, since that is exactly the message being sent."""
-        if self.chat.memory is None or not self.chat.memory.cfg.enabled:
-            return
-        text = text.strip()
-        if not text:
-            return
-        if self.prefetch_running():
-            if self.prefetch_text == text:
-                return
-            self.prefetch_task.cancel()  # type: ignore[union-attr]
-        if text.startswith("/"):
-            return
-        self.prefetch_text = text
-        self.prefetch_task = asyncio.ensure_future(self._prefetch_after_pause(text))
-
-    async def _prefetch_after_pause(self: Repl, text: str) -> None:
-        await asyncio.sleep(PREFETCH_PAUSE)
-        if self.streaming:
-            return
-        self.interrupt_memory_job()  # the brief gets the model first
-        try:
-            await self.chat.prefetch_memory(text)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("preparing memory for the draft failed")
-
-    async def settle_prefetch(self: Repl, sent: str) -> None:
-        """On Enter: let a preparation for exactly this message finish; drop any other."""
-        if not self.prefetch_running():
-            return
-        if self.prefetch_text == sent.strip():
-            try:
-                await asyncio.shield(self.prefetch_task)  # type: ignore[arg-type]
-            except asyncio.CancelledError:
-                current = asyncio.current_task()
-                if current is not None and current.cancelling():
-                    raise
-            except Exception:
-                pass
-        else:
-            self.prefetch_task.cancel()  # type: ignore[union-attr]
 
     # ── /memory ─────────────────────────────────────────────────────────────
 
@@ -234,17 +183,7 @@ class MemoryCommands:
         s = self.chat.refresh()
         branch = self.chat.store.branch(s.head_message_id) if s.head_message_id else []
         cands = await engine.candidates(s, text, branch, visible=set())
-        brief = await engine.make_brief(s, text, branch[-8:], cands)
-        rec = engine._select(s, cands, brief, visible=set())
-        if brief is not None:
-            for a, b in brief.dates:
-                self.info(self.t("recall_date", range=a if a == b else f"{a} … {b}"))
-            for c in brief.claims:
-                self.info(f"  {c.status}: {c.claim}")
-            if brief.note:
-                self.info(f"  → {brief.note}")
-        else:
-            self.info(self.t("recall_no_brief"))
+        rec = engine._select(s, cands)  # what a message like this would bring into the turn
         for d in rec.days:
             self.heading(d.day or "")
             self.console.print(d.content, style=self.style("text"), markup=False)
@@ -276,25 +215,17 @@ class MemoryCommands:
             shown = "; ".join(value) if isinstance(value, list) else str(value)
             self.console.print(f"  {key:<13} {shown}", style=self.style("text"), markup=False)
 
-    def direction_command(self: Repl) -> None:
-        """Show the private note the last reply was written under."""
-        direction = self.chat.current_direction()
-        if not direction:
-            engine = self.chat.memory
-            if self.chat.session is not None and self.chat.character() is None:
-                self.info(self.t("direction_why_no_character"))
-            elif engine is None or not engine.cfg.enabled:
-                self.info(self.t("direction_why_memory_off"))
-            elif not engine.cfg.brief:
-                self.info(self.t("direction_why_brief_off"))
-            elif error := engine.brief_error_for(
-                self.chat.session.id if self.chat.session else None
-            ):
-                self.info(self.t("direction_why_failed", error=error))
-            else:
-                self.info(self.t("direction_none"))
+    def prompt_command(self: Repl) -> None:
+        """Show exactly what the model was sent for the last reply."""
+        messages = self.chat.last_prompt()
+        if not messages:
+            self.info(self.t("prompt_none"))
             return
-        self.console.print(direction, style=self.style("text"), markup=False)
+        for m in messages:
+            self.heading(m.role)
+            self.console.print(m.content, style=self.style("text"), markup=False)
+        tokens = sum(estimate_tokens(m.content) for m in messages)
+        self.info(self.t("prompt_size", n=len(messages), tokens=tokens))
 
     def summary_command(self: Repl) -> None:
         engine = self.engine()

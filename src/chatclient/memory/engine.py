@@ -1,22 +1,15 @@
 """The memory engine: background "compiling" of the conversation, and recall per turn.
 
-Principle: **the model understands, the code executes.** No language rules live in
-the code (no regexes, word lists or stemming): understanding a message (is it about
-the past? which dates? is a claim true?) is the utility model's job, in one structured
-"brief" per message, prepared while the user is still typing. The code only stores,
-indexes, searches, budgets and compares.
-
-Background pipeline (paused while a reply streams):
+Background pipeline (after replies, paused while a reply streams):
   0. index        every message/memory/summary → a vector            (local, no LLM)
   1. memory_pass  facts with stable keys, events, scene; conflicts      (utility LLM)
   2. segment/day/synopsis summaries, reflection insights               (utility LLM)
 
-Per turn:
+Per turn (code only, milliseconds; no model call, so a reply never waits for memory):
   candidates  meaning + fuzzy text + names, over memories, raw old messages and
-              day summaries                                            (code, ms)
-  brief       which candidates matter, dates, claims supported or not (utility LLM;
-              usually prepared before Enter is pressed)
-  note        what the character gets next to the user's message      (code)
+              day summaries
+  recall      the best few, pinned memories first, as plain background next to the
+              user's message
 """
 
 from __future__ import annotations
@@ -31,13 +24,11 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from chatclient.characters import INITIATIVE_HINTS, apply_macros, card_initiative
 from chatclient.config import Config
 from chatclient.core.context import StoryPart
 from chatclient.memory import tasks
 from chatclient.memory.embed import Embedder, VectorIndex, pick_embedder, to_blob
 from chatclient.memory.repo import (
-    Conflict,
     Job,
     Memory,
     MemoryRepo,
@@ -46,7 +37,6 @@ from chatclient.memory.repo import (
     same_value,
     search_text,
 )
-from chatclient.memory.tasks import Brief, BriefClaim
 from chatclient.providers.base import ProviderError
 from chatclient.providers.registry import ModelRef, ProviderRegistry, parse_model_ref
 from chatclient.storage import Message, Session, Store
@@ -56,22 +46,19 @@ from chatclient.utility import utility_spec
 
 log = logging.getLogger(__name__)
 
-SCENE_FACTS = ("location", "time", "relationship")  # sent with every turn; the rest is not
+SCENE_FACTS = ("location", "time", "relationship")  # kept when a memory pass forgets them
 STRUGGLING_AFTER = 3  # failed memory jobs in a row before the user is told
 LAST_OK_KEY = "memory_last_ok"  # when a memory job last succeeded
 CURSOR_KEY = "memory_cursor:{session}"
 REFLECT_KEY = "reflect_cursor:{scope}"
-BRIEF_STRUGGLING_AFTER = 2  # failed briefs in a row before the user is told
 MAX_ATTEMPTS = 3
 MAX_PASS_MESSAGES = 30  # a long backlog is condensed from its most recent part
 MAX_LINE_CHARS = 1200  # very long messages are shortened in prompts
 QUOTE_CHARS = 240  # raw-message quotes in prompts
 INDEX_BATCH = 64
 REFLECT_EVERY = 12  # new memories before an insight pass
-BRIEF_RECENT = 8  # recent messages the brief sees
-DIRECTOR_CARD_CHARS = 700  # per card field, in the brief's view of the character
-CANDIDATES = {"memory": 12, "quote": 8, "day": 3}
-FALLBACK_PICK = {"memory": 6, "quote": 3, "day": 1}  # when no brief is available
+CANDIDATES = {"memory": 12, "quote": 8, "day": 3}  # searched (and shown by /recall)
+PICK = {"memory": 5, "quote": 2, "day": 1}  # of those, what goes into a turn
 # Semantic hits must be close in absolute terms and relative to the best hit; without a
 # floor a nearest neighbour always exists. (MiniLM scores related pairs ~0.35-0.55.)
 MIN_SIMILARITY = 0.3
@@ -117,7 +104,6 @@ class Recall:
     memories: list[Memory] = field(default_factory=list)
     quotes: list[Message] = field(default_factory=list)  # raw old messages
     days: list[Summary] = field(default_factory=list)
-    brief: Brief | None = None
 
     @property
     def count(self) -> int:
@@ -127,18 +113,8 @@ class Recall:
 @dataclass
 class MemoryContext:
     story: list[StoryPart] = field(default_factory=list)  # for the system prompt
-    note: str = ""  # scene, conflicts, recall, fact checks: next to the newest message
-    direction: str = ""  # the brief's private direction for this one reply
     recall: Recall = field(default_factory=Recall)
-    conflicts: list[Conflict] = field(default_factory=list)
-
-
-@dataclass
-class _Prefetched:
-    text: str
-    candidates: Candidates
-    brief: Brief | None
-    failure: str = ""  # why the prefetched brief failed, if it did
+    background: str = ""  # the recall as plain text, next to the newest message
 
 
 class MemoryEngine:
@@ -151,12 +127,8 @@ class MemoryEngine:
         self.embedder: Embedder | None = None
         self.semantic = "off"  # off | waiting | loading | ready | failed
         self.index = VectorIndex()
-        self._prefetched: dict[int, _Prefetched] = {}
         self.failures = 0  # memory jobs failed in a row (the model can't do the task)
         self.last_failure = ""
-        self.brief_failures = 0  # briefs failed in a row (no direction, no smart recall)
-        self.last_brief_error = ""
-        self._brief_error_session: int | None = None  # the session it happened in
         self.repo.reset_stale_jobs()
 
     # ── semantic search setup ───────────────────────────────────────────────
@@ -267,7 +239,6 @@ class MemoryEngine:
         """Queue whatever is due. Cheap: only counts and DB lookups."""
         if not self.cfg.enabled or session.private or session.head_message_id is None:
             return []
-        self._prefetched.pop(session.id, None)
         queued: list[str] = []
         if self.embedder and self.repo.enqueue(None, "index"):
             queued.append("index")
@@ -647,7 +618,7 @@ class MemoryEngine:
         ).fetchall()
         return {r[0] for r in rows}
 
-    # ── the brief (utility model, usually before Enter) ─────────────────────
+    # ── what goes into the turn (code only, no model call) ──────────────────
 
     def _candidate_text(self, session: Session, item: Any) -> str:
         char, user = self.names(session)
@@ -660,144 +631,9 @@ class MemoryEngine:
             return f'({item.local_day}) {who}: "{body}"'
         return f"({item.day}) {item.content}"
 
-    def _director_view(self, session: Session, content: str) -> dict[str, str]:
-        """What the brief needs to also write the direction: who the character is (name,
-        description, personality, trimmed), the initiative setting as a hint, the current
-        scene and the content mode. Empty without a character."""
-        ch = self.store.get_character(session.character_id)
-        if ch is None:
-            return {}
-        char, user = self.names(session)
-        card = ch.card
-        parts = [
-            apply_macros(t.strip()[:DIRECTOR_CARD_CHARS], char, user)
-            for t in (card.description, card.personality)
-            if t.strip()
-        ]
-        scene = " · ".join(
-            f"{k}: {v}" for k, v in (session.scene or {}).items() if v and k != "threads"
-        )
-        threads = (session.scene or {}).get("threads")
-        if threads:
-            scene += " · open: " + "; ".join(str(t) for t in threads)
-        hint = INITIATIVE_HINTS.get(card_initiative(card), "")
-        return {
-            "profile": "\n".join(parts) or char,
-            "initiative": apply_macros(hint, char, user),
-            "scene": scene,
-            "content": content,
-        }
-
-    async def make_brief(
-        self,
-        session: Session,
-        text: str,
-        recent: Sequence[Message],
-        cands: Candidates,
-        content: str = "",
-    ) -> Brief | None:
-        """One brief for a message that is being sent (a failure counts toward the
-        warning). Keystroke prefetch uses ``_attempt_brief`` and counts at send time."""
-        brief, failure = await self._attempt_brief(session, text, recent, cands, content)
-        self._note_brief(session.id, brief, failure, count=True)
-        return brief
-
-    def _note_brief(
-        self, session_id: int, brief: Brief | None, failure: str, *, count: bool
-    ) -> None:
-        """Remember how a brief went. ``count`` moves the in-a-row counter (once per
-        sent message); the reason is kept either way, so /direction can show it."""
-        if failure:
-            self.last_brief_error = failure
-            self._brief_error_session = session_id
-            if count:
-                self.brief_failures += 1
-        elif brief is not None:
-            self.last_brief_error = ""  # an empty direction is not an error
-            if count:
-                self.brief_failures = 0
-
-    def brief_error_for(self, session_id: int | None) -> str:
-        """The last brief failure, only if it happened in this session."""
-        return self.last_brief_error if session_id == self._brief_error_session else ""
-
-    async def _attempt_brief(
-        self,
-        session: Session,
-        text: str,
-        recent: Sequence[Message],
-        cands: Candidates,
-        content: str = "",
-    ) -> tuple[Brief | None, str]:
-        """(brief, "") or (None, why it failed); (None, "") when the brief is off."""
-        if not self.cfg.brief:
-            return None, ""
-        try:
-            ref = self.utility_ref(session)
-        except MemoryUnavailable as e:
-            return None, str(e) or "no model for memory work"
-        char, user = self.names(session)
-        prompt = tasks.brief_prompt(
-            char, user, calendar(self.today()), self._lines(session, recent), text,
-            [(cid, self._candidate_text(session, item)) for cid, item in cands.items()],
-            **self._director_view(session, content),
-        )  # fmt: skip
-        try:
-            raw = await asyncio.wait_for(
-                self._complete(ref, prompt, max_tokens=800, schema=tasks.BRIEF_SCHEMA),
-                self.cfg.brief_timeout,
-            )
-        except (TimeoutError, ProviderError) as e:
-            log.info("brief unavailable: %s", e)
-            if isinstance(e, TimeoutError):
-                return None, f"no answer within {self.cfg.brief_timeout:g}s"
-            lines = str(e).strip().splitlines()
-            return None, f"{ref.provider}: {lines[0] if lines else type(e).__name__}"
-        brief = tasks.parse_brief(raw)
-        if brief is None:
-            log.info("brief unreadable: %r", raw[:200] or "(no text: the model only reasoned)")
-            return None, f"{ref.model}: " + ("unreadable answer" if raw.strip() else "empty answer")
-        return brief, ""
-
-    @property
-    def brief_struggling(self) -> bool:
-        """The brief (and so the direction) keeps failing: the user should be told once."""
-        return self.brief_failures >= BRIEF_STRUGGLING_AFTER
-
-    async def prefetch(
-        self,
-        session: Session,
-        text: str,
-        branch: list[Message],
-        visible: set[int],
-        content: str = "",
-    ) -> None:
-        """Prepare the brief for a draft while the user is still typing."""
-        text = text.strip()
-        if not self.cfg.enabled or not text:
-            return
-        if session.private:  # direction only: no search, nothing stored
-            cands = Candidates()
-        else:
-            previous = next((m.content for m in reversed(branch) if m.role == "assistant"), "")
-            cands = await self.candidates(session, text, branch, visible, context=previous[-600:])
-        brief, failure = await self._attempt_brief(
-            session, text, branch[-BRIEF_RECENT:], cands, content
-        )
-        # drafts come and go: only the reason is kept now; the send counts the failure
-        self._note_brief(session.id, brief, failure, count=False)
-        self._prefetched[session.id] = _Prefetched(text, cands, brief, failure)
-
     def forget_session(self, session_id: int) -> None:
         """Drop in-memory state for a session (its vectors leave the search index)."""
-        self._prefetched.pop(session_id, None)
         self.index = VectorIndex()  # reloaded from the database on next use
-
-    def prefetched_for(self, session_id: int, text: str) -> _Prefetched | None:
-        hit = self._prefetched.get(session_id)
-        return hit if hit is not None and hit.text == text.strip() else None
-
-    # ── assembling the turn ─────────────────────────────────────────────────
 
     async def prepare(
         self,
@@ -805,62 +641,23 @@ class MemoryEngine:
         text: str,
         branch: list[Message],
         visible: set[int] | None = None,
-        content: str = "",
     ) -> MemoryContext:
-        """Everything memory adds to this turn's prompt. ``branch`` ends with the user's
-        new message (when there is one).
-
-        A private session gets no memory: no search, no recall from elsewhere, nothing
-        stored. It still gets a direction (the brief runs with no candidates)."""
-        if not self.cfg.enabled:
+        """Everything memory adds to this turn's prompt: the story so far, and what the
+        character remembers that relates to the new message. ``branch`` ends with the
+        user's new message (when there is one). No model is asked here, so the turn
+        waits for nothing but the reply. A private session gets nothing."""
+        if not self.cfg.enabled or session.private:
             return MemoryContext()
-        if session.private:
-            if not text:
-                return MemoryContext()
-            earlier = branch[:-1] if branch and branch[-1].role == "user" else branch
-            ready = self.prefetched_for(session.id, text)
-            if ready is not None:
-                brief = ready.brief
-                self._note_brief(session.id, brief, ready.failure, count=True)
-            else:
-                brief = await self.make_brief(
-                    session, text, earlier[-BRIEF_RECENT:], Candidates(), content
-                )
-            self._prefetched.pop(session.id, None)
-            return MemoryContext(direction=brief.direction if brief is not None else "")
         visible = visible or set()
-        ids = {m.id for m in branch}
-        story = self._story(session, ids)
-
+        story = self._story(session, {m.id for m in branch})
         rec = Recall()
-        brief: Brief | None = None  # a continuation (no text) has no brief
         if text:
             earlier = branch[:-1] if branch and branch[-1].role == "user" else branch
-            ready = self.prefetched_for(session.id, text)
-            if ready is not None:
-                cands, brief = ready.candidates, ready.brief
-                self._note_brief(session.id, brief, ready.failure, count=True)
-            else:
-                previous = next((m.content for m in reversed(earlier) if m.role == "assistant"), "")
-                cands = await self.candidates(
-                    session, text, branch, visible, context=previous[-600:]
-                )
-                brief = await self.make_brief(
-                    session, text, earlier[-BRIEF_RECENT:], cands, content
-                )
-            rec = self._select(session, cands, brief, visible)
-        self._prefetched.pop(session.id, None)
+            previous = next((m.content for m in reversed(earlier) if m.role == "assistant"), "")
+            cands = await self.candidates(session, text, branch, visible, context=previous[-600:])
+            rec = self._select(session, cands)
         self.repo.mark_used([m.id for m in rec.memories])
-        conflicts = self.repo.conflicts(session.id, "new")
-        for c in conflicts:
-            self.repo.set_conflict_status(c.id, "mentioned")  # bring each up once
-        return MemoryContext(
-            story=story,
-            note=self.format_note(session, rec, conflicts),
-            direction=brief.direction if brief is not None else "",
-            recall=rec,
-            conflicts=conflicts,
-        )
+        return MemoryContext(story=story, recall=rec, background=self.format_recall(session, rec))
 
     def _story(self, session: Session, ids: set[int]) -> list[StoryPart]:
         synopsis = self._valid_summaries(session, "synopsis", ids)
@@ -884,50 +681,22 @@ class MemoryEngine:
             used += cost
         return trimmed
 
-    def _select(
-        self, session: Session, cands: Candidates, brief: Brief | None, visible: set[int]
-    ) -> Recall:
-        """The brief picks what matters (and adds what its dates point to); without a
-        brief, the best-ranked candidates are used."""
+    def _select(self, session: Session, cands: Candidates) -> Recall:
+        """The best-ranked few, pinned memories first, within the token budget. Few on
+        purpose: every item that doesn't matter competes with the conversation."""
         scope = self.scope(session)
-        by_id = dict(cands.items())
-        if brief is not None:
-            picked = [by_id[i] for i in brief.relevant if i in by_id]
-            memories = [x for x in picked if isinstance(x, Memory)]
-            quotes = [x for x in picked if isinstance(x, Message)]
-            days = [x for x in picked if isinstance(x, Summary)]
-            dated = sorted({d.isoformat() for a, b in brief.dates for d in _days(a, b)})
-            if dated:
-                days += [d for d in self.repo.day_summaries(scope, dated) if d not in days]
-                seen = {m.id for m in memories}
-                for mid in self.repo.memories_on_days(scope, dated, limit=6):
-                    if mid not in seen and (m := self.repo.get_memory(mid)):
-                        memories.append(m)
-                if not days:  # no digest yet for those days: quote the day itself
-                    sessions = self.repo.scope_sessions(scope)
-                    for qid in self.repo.messages_on_days(sessions, dated, limit=4):
-                        if (
-                            qid not in visible
-                            and (q := self.store.get_message(qid))
-                            and q not in quotes
-                        ):
-                            quotes.append(q)
-        else:
-            memories = cands.memories[: FALLBACK_PICK["memory"]]
-            quotes = cands.quotes[: FALLBACK_PICK["quote"]]
-            days = cands.days[: FALLBACK_PICK["day"]]
+        memories = cands.memories[: PICK["memory"]]
         # Quote only the user's own words. The character's old prose, quoted back, is
         # copied by small models (same images, same sentences) and feeds a loop; what it
-        # said that matters is already in the memories. (The brief still saw those quotes
-        # when checking claims.)
-        quotes = [q for q in quotes if q.role == "user"]
+        # said that matters is already in the memories.
+        quotes = [q for q in cands.quotes if q.role == "user"][: PICK["quote"]]
+        days = cands.days[: PICK["day"]]
         pinned = [m for i in self.repo.pinned_ids(scope) if (m := self.repo.get_memory(i))]
         memories = pinned + [m for m in memories if m.id not in {p.id for p in pinned}]
 
-        # fit the budget: pinned and chosen memories first, then day summaries, then quotes
-        out = Recall(brief=brief)
+        out = Recall()
         used = 0
-        for kind, items in (("m", memories), ("d", days[:3]), ("q", quotes)):
+        for kind, items in (("m", memories), ("d", days), ("q", quotes)):
             for item in items:
                 cost = estimate_tokens(self._candidate_text(session, item)) + 8
                 if used + cost > self.cfg.recall_tokens:
@@ -936,65 +705,19 @@ class MemoryEngine:
                 {"m": out.memories, "d": out.days, "q": out.quotes}[kind].append(item)
         return out
 
-    def format_note(self, session: Session, rec: Recall, conflicts: Sequence[Conflict] = ()) -> str:
-        char, user = self.names(session)
+    def format_recall(self, session: Session, rec: Recall) -> str:
+        """What the character remembers, as plain information (no instructions)."""
+        char, _user = self.names(session)
         lines: list[str] = []
-        scene = session.scene or {}
-        # Only facts that keep the story consistent. Mood, "what is happening" and open
-        # threads, repeated next to every message, pull small models back to the same
-        # spot (finish the pizza, the ocean…); the recent conversation already shows
-        # them, and plans that matter are memories, recalled when relevant.
-        bits = [f"{k}: {scene[k]}" for k in SCENE_FACTS if scene.get(k)]
-        if bits:
-            lines.append("Current scene — " + " · ".join(bits))
-        for c in conflicts:
-            when = f" ({c.old.day})" if c.old.day else ""
-            if c.new.said_by == "char":
-                lines.append(
-                    f"Consistency: earlier it was established that {c.old.content}{when}, but you "
-                    f"({char}) later said: {c.new.content}. If that was a mistake, correct it naturally."
-                )
-            else:
-                lines.append(
-                    f"Contradiction: {user} said earlier that {c.old.content}{when}. Now: "
-                    f"{c.new.content}. Notice this and ask about it naturally, in character "
-                    f'(e.g. "but you told me …").'
-                )
         if rec.memories:
-            lines.append(f"Things {char} remembers (use naturally, only if relevant):")
+            lines.append(f"{char} remembers:")
             lines += [f"- {self._candidate_text(session, m)}" for m in rec.memories]
         if rec.quotes:
-            lines.append("Earlier words, quoted from past conversations:")
+            lines.append("Said in earlier conversations:")
             lines += [f"- {self._candidate_text(session, q)}" for q in rec.quotes]
         for d in rec.days:
-            lines.append(f"What happened on {d.day}: {d.content}")
-        if rec.brief is not None:
-            lines += self._claim_lines(rec.brief.claims, rec.brief.about_past)
-            # The note corrects the past; on other turns it could only steer the story.
-            disputed = any(c.status != "supported" for c in rec.brief.claims)
-            if rec.brief.note and rec.brief.about_past and disputed:
-                lines.append(f"Memory note: {rec.brief.note}")
+            lines.append(f"On {d.day}: {d.content}")
         return "\n".join(lines)
-
-    @staticmethod
-    def _claim_lines(claims: Sequence[BriefClaim], about_past: bool) -> list[str]:
-        # Claims are, by the brief's own definition, about the shared past or known
-        # facts, so they count even when the model's about_past flag disagrees (small
-        # models get the flag wrong more often than the claim itself; see --eval-memory).
-        out = []
-        for c in claims:
-            if c.status == "contradicted":
-                out.append(
-                    f'Fact check: "{c.claim}" contradicts what you know. Point it out naturally, '
-                    "in character."
-                )
-            elif c.status == "unsupported":
-                out.append(
-                    f'Fact check: "{c.claim}" is not in your shared history. Do not invent it or '
-                    "agree that it happened; say, in character, that it didn't happen or you "
-                    "don't remember it."
-                )
-        return out
 
     # ── dates for /day (model, not rules) ───────────────────────────────────
 
@@ -1006,8 +729,8 @@ class MemoryEngine:
         ref = self.utility_ref(session)
         raw = await self._complete(ref, tasks.date_prompt(calendar(self.today()), expression), 120)
         data = tasks.parse_json(raw) or {}
-        brief = Brief.model_validate({"dates": data.get("dates") or []})
-        return sorted({d.isoformat() for a, b in brief.dates for d in _days(a, b)})
+        spans = tasks.parse_dates(data.get("dates"))
+        return sorted({d.isoformat() for a, b in spans for d in _days(a, b)})
 
 
 def calendar(today: date, days: int = 14) -> str:

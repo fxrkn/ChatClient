@@ -156,12 +156,9 @@ class Repl(
         self.running = True
         self.last_result: TurnResult | None = None
         self.memory_warned = False
-        self.brief_warned = False  # the "director isn't working" hint was shown
         self.pic_task: asyncio.Task[None] | None = None  # /pic drawing in the background
         self.streaming = False  # a reply is being generated (memory jobs pause)
         self.job_task: asyncio.Future[bool] | None = None
-        self.prefetch_task: asyncio.Future[None] | None = None  # brief for the draft
-        self.prefetch_text = ""
         self.ui = chat.config.ui
         self.theme: Theme = self.load_theme()
         self.prompt_session: PromptSession[str] | None = None
@@ -404,7 +401,6 @@ class Repl(
             if view.question or view._password:  # an answer (a key!) is not a draft
                 return
             self.save_draft(buf.text)
-            self.schedule_prefetch(buf.text)
 
         view.input.on_text_changed += typed
         real_stdout = sys.stdout
@@ -475,8 +471,6 @@ class Repl(
         self.prompt_session = session
         # Unsent text is kept per session, so closing the app doesn't lose it.
         session.default_buffer.on_text_changed += lambda buf: self.save_draft(buf.text)
-        # …and memory for it is prepared while it's being typed.
-        session.default_buffer.on_text_changed += lambda buf: self.schedule_prefetch(buf.text)
         await self.intro(notes)
         await self.main_loop(session)
 
@@ -517,7 +511,6 @@ class Repl(
             else:
                 if self.panel is not None:  # inline keeps the typed line; the panel does not
                     self.write_message(self.user_label(), self.theme.user, line)
-                await self.settle_prefetch(line)
                 await self.reply(lambda r, text=line: self.chat.send(text, r))
         except ChatError as e:
             self.warn(str(e))
@@ -564,22 +557,13 @@ class Repl(
     async def reply(self, start: Callable[[TurnResult], AsyncIterator[StreamEvent]]) -> None:
         """Stream a reply; if a free model is busy, retry on another working free model."""
         tried: set[str] = set()
-        done: set[str] = set()
         while True:
             try:
                 await self.stream_reply(start)
                 result = self.last_result
-                retry = self.chat.next_attempt(result, done) if result is not None else None
-                if retry is None:
-                    if result is not None and result.text and not result.cancelled:
-                        self.after_reply_picture()  # auto mode: a picture if it's a moment
-                    return
-                if retry.reason == "refusal":
-                    self.warn(self.t("refusal_fallback", old=result.model, new=retry.model))  # type: ignore[union-attr]
-                else:
-                    self.warn(self.t("rewrite_repeat", pct=f"{result.repetition:.0%}"))  # type: ignore[union-attr]
-                start = retry.start
-                continue
+                if result is not None and result.text and not result.cancelled:
+                    self.after_reply_picture()  # auto mode: a picture if it's a moment
+                return
             except ProviderError as e:
                 ref = self.chat.model_ref()
                 if (
@@ -756,7 +740,7 @@ class Repl(
         warn = ansi(th.warn)
         if result.cancelled:
             out.write(f"{INDENT}{warn}{self.t('cancelled')}{RESET}\n")
-        elif result.refused and not self.chat.refusal_fallback():
+        elif result.refused:
             out.write(f"{INDENT}{warn}{self.t('refusal')}{RESET}\n")
         elif result.finish_reason in ("length", "max_tokens"):
             out.write(f"{INDENT}{warn}{self.t('truncated_len')}{RESET}\n")
@@ -767,13 +751,6 @@ class Repl(
             self.memory_warned = True  # once per run: a hint, not nagging
             hint = self.t("memory_struggling", error=engine.last_failure)
             out.write(f"{INDENT}{warn}{hint}{RESET}\n")
-        if engine is not None:
-            if engine.brief_struggling and not self.brief_warned:
-                self.brief_warned = True  # once per failing stretch, again after a recovery
-                hint = self.t("director_failing", error=engine.last_brief_error)
-                out.write(f"{INDENT}{warn}{hint}{RESET}\n")
-            elif not engine.brief_struggling:
-                self.brief_warned = False
         out.write("\n")
         out.flush()
 
@@ -796,8 +773,6 @@ class Repl(
             parts.append(r.model)  # a one-off /regen <model>
         if r.recalled:
             parts.append(self.t("recalled_n", n=r.recalled))
-        if r.conflicts:
-            parts.append(self.t("conflict_noted", n=r.conflicts))
         if r.context and r.context.dropped:
             parts.append(self.t("dropped_context", n=r.context.dropped))
         sibs, index = self.chat.alternatives()
@@ -892,8 +867,6 @@ class Repl(
                 self.private_command(arg)
             case "/content":
                 self.content_command(arg)
-            case "/fallback":
-                self.fallback_command(arg)
             case "/utility":
                 self.utility_command(arg)
             case "/pic" | "/picture":
@@ -906,8 +879,8 @@ class Repl(
                 self.scene_command(arg)
             case "/summary":
                 self.summary_command()
-            case "/direction":
-                self.direction_command()
+            case "/prompt":
+                self.prompt_command()
             case "/day":
                 await self.day_command(arg)
             case "/free":

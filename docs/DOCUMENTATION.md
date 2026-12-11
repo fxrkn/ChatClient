@@ -62,9 +62,9 @@ Actions written between asterisks (`*smiles*`) are shown in their own style.
 | `/undo` | take back the last exchange |
 | `/ooc <message>` | talk to the AI out of character (about the story, not in it) |
 
-Two things happen on their own: a reply the model **declined** is rewritten by the
-fallback model (`/fallback`), and a reply that mostly **repeats** earlier ones is
-written again once. The earlier version stays available with `/prev`.
+Nothing is rewritten behind your back: when a reply misses (the model declined, or it
+repeats itself), `/regen` writes a new one, with another model if you like; the earlier
+version stays available with `/prev`.
 
 ## Models and providers
 
@@ -76,7 +76,6 @@ written again once. The earlier version stays available with `/prev`.
 | `/free` | find a free OpenRouter model that works right now |
 | `/key [set\|remove] <provider>` | manage API keys (kept in the system keychain) |
 | `/utility [provider:model\|chat\|reset]` | the model for background work (memory, picture prompts); a fast, cheap one is best |
-| `/fallback [provider:model\|off]` | the model that rewrites declined replies |
 | `/set [name value]` | generation settings for this chat, e.g. `/set temperature 0.9`, `/set max_tokens 600` |
 | `/system [text]` | this chat's system prompt (in character chats: the narration rules) |
 
@@ -91,7 +90,6 @@ written again once. The earlier version stays available with `/prev`.
 | `/char show [name]` | show the card |
 | `/char edit` | edit every field |
 | `/char ai [first_mes\|mes_example\|description]` | let the AI rewrite one field |
-| `/char lead follow\|balanced\|lead` | who drives the story: you, both, or the character |
 | `/char color <#rrggbb\|auto>` | the colour of the character's name |
 | `/char export [name] [card]` | a .zip with the card, chats, memory and pictures (`card`: the card alone) |
 | `/char import <file>` | a .zip, a folder, or a community card (.json / .png) |
@@ -114,8 +112,9 @@ content is an adult, and pictures follow the same rule.
 ## Memory
 
 The character remembers across all your chats with it: facts, events, plans, how you
-relate, what happened on which day. It notices contradictions ("but you said…"), checks
-claims about the past, and keeps the story so far once early messages no longer fit.
+relate, what happened on which day, and keeps the story so far once early messages no
+longer fit. With each message it is given what it remembers about it, as background;
+your message itself goes to the model exactly as you wrote it.
 
 | Command | Does |
 |---|---|
@@ -130,7 +129,7 @@ claims about the past, and keeps the story so far once early messages no longer 
 | `/day [yesterday\|12 October…]` | what happened on a day |
 | `/summary` | the story so far |
 | `/scene [clear]` | the current scene: place, time, relationship |
-| `/direction` | the private note the last reply was written under. It is written by the utility model with the memory brief, so private chats get it too (with no memory search and nothing stored); with memory switched off there is none. When the brief keeps failing (for example the utility model is out of credits) a warning appears once after a reply, and `/direction` says why |
+| `/prompt` | exactly what the model was sent for the last reply: the system prompt, the history, and the background next to your message |
 
 After a long break the character is told once how much time has passed.
 
@@ -208,7 +207,6 @@ chatclient [-m provider:model] [-c character] [-s session-id] [-n] [--home DIR] 
 chatclient -p "a question"            # one answer, then exit
 chatclient --set-key openrouter       # store an API key
 chatclient --serve                    # for other front ends (docs/PROTOCOL.md)
-chatclient --eval-memory -m provider:model
 chatclient --eval-roleplay -m provider:model --judge provider:model [--compare file]
 ```
 

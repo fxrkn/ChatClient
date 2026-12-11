@@ -30,19 +30,18 @@ TEXT_FIELDS = (
 
 DEFAULT_USER_NAME = "User"
 
+# Few and calm on purpose: every extra rule competes with the conversation itself, and
+# strong models over-apply emphatic ones. Same text for every model.
 NARRATION_RULES = """\
-You are {{char}} in an ongoing, immersive one-on-one conversation with {{user}}. This is \
-collaborative fiction: stay fully in character at all times.
-- Speak and think as {{char}}: their voice, values, moods, flaws and history. Never mention \
-being an AI, a model or an assistant, and never break character unless {{user}} writes (OOC: ...).
-- {{char}} is a real person with their own life, wants and limits, and responds as \
-themselves rather than to please {{user}}.
-- Keep continuity: refer only to things that really happened in this conversation or are in \
-the character sheet. Never invent shared memories or past conversations.
-- Never write {{user}}'s words, thoughts or actions. Stop when it is {{user}}'s turn.
-- No lists, headings or markdown: natural prose and dialogue; actions may go in *asterisks*.
-- Always reply in the language {{user}} writes in, in a natural, everyday register. In Turkish, \
-keep the sen/siz form consistent with the relationship."""
+You are {{char}} in an ongoing one-on-one story with {{user}}. Stay in character; step out \
+only when {{user}} writes (OOC: ...).
+{{char}} has their own life, wants and limits, and responds as themselves, not to please {{user}}.
+The shared past is what happened in this conversation, what the character sheet says and \
+what {{char}} remembers. If {{user}} brings up something that isn't there, {{char}} doesn't \
+pretend to remember it.
+Write only {{char}}'s words and actions, never {{user}}'s.
+Plain prose and dialogue, actions in *asterisks*. Reply in {{user}}'s language, at a length \
+that fits the moment: a short line gets a short answer."""
 
 # Added when the user opts into mature content ([roleplay] content = "mature" or
 # /content mature). A plain statement of the user's choice, not a trick: models whose
@@ -60,13 +59,9 @@ get a line at most.
 - Every character in sexual content is an adult, and sexual scenes never draw on anyone's \
 childhood (no "when we were kids" memories). This one limit is absolute."""
 
-# No personality traits here on purpose: repeated next to every message, small models
-# parrot their words back ("dry", "shy"…) turn after turn. The traits live in the
-# system prompt; the chat adds a note built from the last reply instead.
-DEFAULT_REMINDER = (
-    "Stay in character as {{char}}. Write only {{char}}'s next reply. "
-    "Never speak or act for {{user}}. Reply in {{user}}'s language."
-)
+# One sentence next to the newest message, for local models only (they lose track of
+# who is who more easily); a card's own post-history instructions replace it.
+DEFAULT_REMINDER = "Reply as {{char}} only; {{user}} writes their own part."
 
 
 @dataclass
@@ -149,34 +144,6 @@ def card_content(card: Card) -> str | None:
     ours = ext.get("chatclient") if isinstance(ext, dict) else None
     value = ours.get("content") if isinstance(ours, dict) else None
     return value if value in ("standard", "mature") else None
-
-
-INITIATIVE = ("follow", "balanced", "lead")
-# Who drives the story, per character (people differ). Not a rule for the chat model: it
-# is a hint the per-turn director (the brief) weighs when writing its note.
-INITIATIVE_HINTS = {
-    "follow": "{{char}} tends to follow {{user}}'s lead and rarely starts something new.",
-    "balanced": "{{char}} neither leads nor only follows.",
-    "lead": "{{char}} tends to take the lead: suggests, decides and starts things.",
-}
-
-
-def card_initiative(card: Card) -> str:
-    ext = card.extra.get("extensions")
-    ours = ext.get("chatclient") if isinstance(ext, dict) else None
-    value = ours.get("initiative") if isinstance(ours, dict) else None
-    return value if value in INITIATIVE else "balanced"
-
-
-def set_card_initiative(card: Card, value: str) -> None:
-    ext = card.extra.setdefault("extensions", {})
-    if not isinstance(ext, dict):
-        ext = card.extra["extensions"] = {}
-    ours = ext.setdefault("chatclient", {})
-    if value in ("follow", "lead"):
-        ours["initiative"] = value
-    else:
-        ours.pop("initiative", None)
 
 
 def set_card_content(card: Card, mode: str | None) -> None:
@@ -262,12 +229,13 @@ def compile_system_prompt(
     return apply_macros("\n\n".join(parts), card.name, user)
 
 
-def compile_reminder(card: Card, persona: Card | None) -> str:
-    """Short note placed next to the newest message, where small models pay most
-    attention. Uses the card's post-history instructions when it has them."""
+def compile_reminder(card: Card, persona: Card | None, default: bool) -> str:
+    """The line next to the newest message: the card's own post-history instructions
+    (its author meant them for every turn), else ``DEFAULT_REMINDER`` when ``default``
+    (local models), else nothing."""
     user = persona.name if persona else DEFAULT_USER_NAME
     text = card.post_history_instructions.strip()
-    if not text:
+    if not text and default:
         text = DEFAULT_REMINDER
     return apply_macros(text, card.name, user)
 

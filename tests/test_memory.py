@@ -15,13 +15,7 @@ from chatclient.core.chat import ChatService, TurnResult
 from chatclient.i18n import Translator
 from chatclient.memory.engine import MemoryEngine
 from chatclient.memory.repo import MemoryRepo, Scope, normalize_key, similarity, trigram_query
-from chatclient.memory.tasks import (
-    BRIEF_SCHEMA,
-    brief_prompt,
-    parse_brief,
-    parse_json,
-    parse_pass,
-)
+from chatclient.memory.tasks import parse_dates, parse_json, parse_pass
 from chatclient.paths import resolve_paths
 from chatclient.providers.base import StreamEvent
 from chatclient.providers.echo import EchoProvider
@@ -57,32 +51,10 @@ def test_parse_pass_tolerates_fences_trailing_commas_and_loose_values():
     assert parse_pass("[1, 2]") is None
 
 
-def test_parse_brief_is_forgiving():
-    b = parse_brief("""{"about_past": true, "dates": ["2026-11-12", {"from": "2026-11-09", "to": "bad"}],
-        "relevant": "M3, Q7", "claims": [{"claim": "we ate tacos", "status": "Maybe"}, "x"],
-        "note": null}""")  # fmt: skip
-    assert b.about_past and b.dates == [("2026-11-12", "2026-11-12")]
-    assert b.relevant == ["M3", "Q7"]
-    assert b.claims[0].status == "unsupported" and b.claims[1].claim == "x"
-    assert b.note == "" and b.direction == ""  # direction is optional
-    assert parse_brief("nothing") is None
-    d = parse_brief('{"about_past": false, "direction": "  Short banter; Ada teases.  "}')
-    assert d.direction == "Short banter; Ada teases."
-    assert parse_brief('{"direction": null}').direction == ""
-    assert "direction" in BRIEF_SCHEMA["properties"]
-
-
-def test_brief_prompt_carries_the_character_view_and_the_initiative_hint():
-    p = brief_prompt(
-        "Ada", "Ali", "today", [], "hi", [], profile="A curious sailor.",
-        initiative="Ada tends to lead.", scene="location: harbour", content="mature",
-    )  # fmt: skip
-    text = p[-1].content
-    assert "A curious sailor." in text and "Ada tends to lead." in text
-    assert "location: harbour" in text and "Content setting: mature" in text
-    assert "- direction: a private note" in text and "not a rule" in text
-    bare = brief_prompt("Ada", "Ali", "today", [], "hi", [])[-1].content
-    assert "- direction: leave empty." in bare and "Initiative hint" not in bare
+def test_parse_dates_is_forgiving():
+    raw = ["2026-11-12", {"from": "2026-11-09", "to": "bad"}, {"from": "2026-11-05", "to": "2026-11-01"}]  # fmt: skip
+    assert parse_dates(raw) == [("2026-11-12", "2026-11-12"), ("2026-11-01", "2026-11-05")]
+    assert parse_dates(None) == [] and parse_dates("nonsense") == []
 
 
 def test_text_helpers():
@@ -178,9 +150,7 @@ def fake_model(calls, briefs):
     async def stream(self, model, messages, params):
         prompt = messages[-1].content
         calls.append("\n".join(m.content for m in messages))
-        if "Return ONLY a JSON object" in prompt and "memory brief" in prompt:
-            text = json.dumps(briefs.pop(0) if briefs else {"about_past": False})
-        elif "Return ONLY a JSON object" in prompt:
+        if "Return ONLY a JSON object" in prompt:
             text = json.dumps(PASS_JSON, ensure_ascii=False)
         elif "story so far" in prompt:
             text = "SYNOPSIS: Ali ve Ada limanda tanıştı."
@@ -236,131 +206,37 @@ async def test_memory_pass_extracts_memories_entities_and_scene(mem):
     assert len(engine.repo.list_memories(scope)) == 2  # no duplicates
 
 
-async def test_brief_selects_memories_and_resolves_dates(mem):
-    chat, engine, calls, briefs = mem
+async def test_recall_brings_related_memories_as_background(mem):
+    chat, engine, calls, _briefs = mem
     scope = engine.scope(chat.require_session())
     yesterday = (engine.today() - timedelta(days=1)).isoformat()
-    harita = engine.repo.add_memory(scope, "Ali deniz fenerinde mühürlü bir harita buldu.",
-                                    place="Deniz Feneri", day=yesterday, importance=0.9)  # fmt: skip
-    engine.repo.add_memory(scope, "Ali'nin kedisinin adı Pamuk.", day="2026-01-01")
+    engine.repo.add_memory(scope, "Ali deniz fenerinde mühürlü bir harita buldu.",
+                           place="Deniz Feneri", day=yesterday, importance=0.9)  # fmt: skip
     engine.repo.set_scene(chat.session.id, {"location": "Eski liman", "mood": "meraklı"})
-    briefs.append({"about_past": True, "dates": [{"from": yesterday, "to": yesterday}],
-                   "relevant": [f"M{harita.id}"], "claims": []})  # fmt: skip
     r = TurnResult()
-    await drain(chat.send("Dün deniz fenerinde ne bulmuştuk?", r))
-    brief_prompt = next(c for c in calls if "memory brief" in c)
-    assert f"[M{harita.id}]" in brief_prompt  # candidates found by search, shown to the model
-    prompt = calls[-1]
-    assert "Current scene — location: Eski liman" in prompt
-    assert "meraklı" not in prompt  # mood is not repeated every turn (it steers small models)
-    assert f"({yesterday} · Deniz Feneri) Ali deniz fenerinde mühürlü bir harita buldu." in prompt
-    assert "Pamuk" not in prompt  # the brief didn't pick it
+    await drain(chat.send("Deniz fenerinde bulduğumuz harita nerede?", r))
+    assert len(calls) == 1  # no model before the reply
+    last = r.context.messages[-1].content
+    assert last.startswith("[Background, not written by Ali:\nAda remembers:")
+    assert f"({yesterday} · Deniz Feneri) Ali deniz fenerinde mühürlü bir harita buldu." in last
+    assert "Eski liman" not in last and "meraklı" not in last  # the scene is not sent
     assert r.recalled == 1
-    assert chat.last_user_message().content == "Dün deniz fenerinde ne bulmuştuk?"  # clean
+    assert chat.last_user_message().content == "Deniz fenerinde bulduğumuz harita nerede?"
 
 
-async def test_the_direction_rides_next_to_the_newest_message(mem):
-    from chatclient.characters import set_card_initiative
-
-    chat, _engine, calls, briefs = mem
-    char = chat.character()
-    set_card_initiative(char.card, "lead")
-    chat.store.update_character(char.id, char.card)
-    briefs.append({"about_past": False, "direction": "Ali wants quick banter; Ada teases back."})
+async def test_at_most_a_few_memories_go_into_a_turn(mem):
+    chat, engine, _calls, _briefs = mem
+    scope = engine.scope(chat.require_session())
+    for i in range(12):
+        engine.repo.add_memory(scope, f"Ali'nin kedisi Pamuk {i}. kez kaçtı.")
     r = TurnResult()
-    await drain(chat.send("Selam Ada!", r))
-    brief_prompt = next(c for c in calls if "memory brief" in c)
-    assert "Meraklı." in brief_prompt and "Ada tends to take the lead" in brief_prompt
-    assert "Content setting: standard" in brief_prompt
-    system = r.context.messages[0].content
-    assert "take the lead" not in system  # initiative is no longer a system rule
-    last = r.context.messages[-1]
-    assert last.role == "user" and "Private direction for this one reply" in last.content
-    assert "Ali wants quick banter; Ada teases back." in last.content
-    # inside the note, after the reminder, directly in front of the newest message
-    assert last.content.index("Stay in character") < last.content.index("Ali wants quick banter")
-    assert last.content.index("Ali wants quick banter") < last.content.index("Selam Ada!")
-    assert r.direction == chat.last_direction == "Ali wants quick banter; Ada teases back."
+    await drain(chat.send("Pamuk yine kaçtı mı?", r))
+    assert 0 < r.recalled <= 5 + 2 + 1  # memories, quotes, a day
+    assert r.context.messages[-1].content.count("Pamuk") <= 6
 
 
-async def test_no_direction_means_no_section_and_no_crash(mem):
-    chat, engine, _calls, briefs = mem
-    briefs.append({"about_past": False, "direction": ""})
-    r = TurnResult()
-    await drain(chat.send("Selam!", r))
-    assert "Private direction" not in r.context.messages[-1].content
-    assert r.text and r.direction == "" and chat.last_direction == ""
-    engine.cfg.brief = False  # no brief at all: the base prompt alone
-    r2 = TurnResult()
-    await drain(chat.send("Nasılsın?", r2))
-    assert "Private direction" not in r2.context.messages[-1].content and r2.text
-
-
-async def test_direction_does_not_show_in_another_chat(mem, tmp_path, capsys):
-    chat, _engine, _calls, briefs = mem
-    briefs.append({"about_past": False, "direction": "Secret mood from chat A."})
-    await drain(chat.send("Selam", TurnResult()))
-    assert chat.current_direction() == "Secret mood from chat A."
-    chat.new_session(model="echo:echo", character_id=chat.character().id)  # chat B
-    assert chat.current_direction() == ""
-    paths = resolve_paths(tmp_path)
-    paths.ensure()
-    repl = Repl(chat, Translator("en"), paths, show_stats=False)
-    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
-        inp.send_text("/direction\r/quit\r")
-        await repl.run([])
-    out = ANSI.sub("", capsys.readouterr().out)
-    assert "No direction yet" in out and "Secret mood" not in out
-
-
-async def test_a_failing_brief_is_reported_once_and_again_after_recovery(store, tmp_path, capsys):
-    import httpx
-    import respx
-
-    config = Config(
-        memory=MemoryConfig(every_exchanges=50),
-        providers={"local": ProviderConfig(type="openai_compat", base_url="http://util/v1")},
-    )
-    registry = ProviderRegistry(config)
-    engine = MemoryEngine(config, store, registry)
-    chat = ChatService(config, store, registry, engine)
-    chat.set_utility_model("local:m")
-    char = store.add_character("ai", Card(name="Ada", personality="Curious."))
-    chat.new_session(model="echo:echo", character_id=char.id)
-    briefs = 0
-
-    def reply(request):
-        nonlocal briefs
-        if b"memory brief" not in request.content:
-            return httpx.Response(402, json={"error": {"message": "requires more credits"}})
-        briefs += 1
-        if briefs == 4:  # the one success
-            body = json.dumps({"about_past": False, "direction": "Ada is calm."})
-            data = f"data: {json.dumps({'choices': [{'delta': {'content': body}}]})}\n\ndata: [DONE]\n\n"
-            return httpx.Response(200, content=data.encode())
-        return httpx.Response(402, json={"error": {"message": "requires more credits"}})
-
-    paths = resolve_paths(tmp_path)
-    paths.ensure()
-    repl = Repl(chat, Translator("en"), paths, show_stats=False)
-    keys = "one\rtwo\rthree\r/direction\rfour\r/direction\rfive\rsix\r/quit\r"
-    with respx.mock:
-        respx.post("http://util/v1/chat/completions").mock(side_effect=reply)
-        with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
-            inp.send_text(keys)
-            await repl.run([])
-    out = ANSI.sub("", capsys.readouterr().out)
-    assert out.count("The director isn't working") == 2  # after #2, not #3; again after #6
-    assert out.index("The director isn't working") < out.index(
-        "No direction: the last brief failed"
-    )
-    assert "local: " in out and "402" in out  # the provider's reason is named
-    assert "Ada is calm." in out  # the success shows, and cleared the error
-    assert engine.brief_struggling and "402" in engine.last_brief_error
-
-
-async def test_a_private_chat_gets_a_direction_but_no_memory(mem):
-    chat, engine, calls, briefs = mem
+async def test_a_private_chat_gets_no_memory_and_stores_none(mem):
+    chat, engine, calls, _briefs = mem
     scope = engine.scope(chat.require_session())
     engine.repo.add_memory(scope, "Ali'nin kedisinin adı Pamuk.")  # elsewhere: must not leak
     chat.set_private(True)
@@ -369,38 +245,25 @@ async def test_a_private_chat_gets_a_direction_but_no_memory(mem):
     def snapshot():
         return [
             store.conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
-            for t in ("memories", "memories_fts", "jobs", "kv")
-        ] + [engine.repo.job_stats().get("pending", 0)]
+            for t in ("memories", "memories_fts", "jobs")
+        ]
 
     before = snapshot()
-    briefs.append({"about_past": True, "relevant": ["M1"], "direction": "Ada is guarded; short."})
-    await engine.prefetch(chat.refresh(), "Kedim?", [], set(), "standard")  # allowed
-    assert engine.prefetched_for(chat.session.id, "Kedim?") is not None
     r = TurnResult()
     await drain(chat.send("Kedim?", r))
-    brief_prompt = next(c for c in calls if "memory brief" in c)
-    assert "(none found)" in brief_prompt and "Pamuk" not in brief_prompt  # no search
-    assert "Pamuk" not in calls[-1]  # nothing recalled into the reply
-    assert "Ada is guarded; short." in r.context.messages[-1].content
-    assert r.direction == chat.last_direction == "Ada is guarded; short."
-    assert r.recalled == 0
-    after = snapshot()
-    assert after[:3] == before[:3] and after[4] == before[4]  # memories, index, jobs
-    assert engine.prefetched_for(chat.session.id, "Kedim?") is None  # not kept around
-    # kv only gets the session bookkeeping the chat itself does, never memory state
+    assert "Pamuk" not in calls[-1]
+    assert r.recalled == 0 and snapshot() == before
     assert not any(
         k.startswith(("memory_", "reflect_"))
         for (k,) in store.conn.execute("SELECT key FROM kv").fetchall()
     )
 
 
-async def test_without_a_brief_the_best_search_results_are_used(mem):
+async def test_search_finds_memories_by_their_words(mem):
     chat, engine, calls, _briefs = mem
-    engine.cfg.brief = False
     scope = engine.scope(chat.require_session())
     engine.repo.add_memory(scope, "Ali'nin kedisinin adı Pamuk.")
     await drain(chat.send("Kedimin adı neydi?", TurnResult()))
-    assert not any("memory brief" in c for c in calls)
     assert "Ali'nin kedisinin adı Pamuk." in calls[-1]
 
 
@@ -438,8 +301,8 @@ async def test_segment_summaries_replace_dropped_messages_in_the_prompt(mem):
     assert r.context.dropped > 0 and r.context.story_parts > 0
 
 
-async def test_day_digest_job_and_dated_recall(mem):
-    chat, engine, calls, briefs = mem
+async def test_day_digest_job(mem):
+    chat, engine, _calls, _briefs = mem
     await drain(chat.send("Bugün deniz fenerine gittik.", TurnResult()))
     yesterday = (engine.today() - timedelta(days=1)).isoformat()
     chat.store.conn.execute(
@@ -448,9 +311,6 @@ async def test_day_digest_job_and_dated_recall(mem):
     await drain(chat.send("Merhaba yeniden", TurnResult()))  # schedules the digest
     await engine.run_all()
     assert [d.day for d in engine.repo.summaries(chat.session.id, "day")] == [yesterday]
-    briefs.append({"about_past": True, "dates": [{"from": yesterday, "to": yesterday}]})
-    await drain(chat.send("dün ne yapmıştık?", TurnResult()))
-    assert f"What happened on {yesterday}: DAY: Ali ve Ada deniz fenerine gitti." in calls[-1]
 
 
 async def test_failing_model_retries_then_gives_up(mem, monkeypatch):
@@ -475,7 +335,7 @@ async def test_memory_disabled(mem):
     await drain(chat.send("bir", TurnResult()))
     await drain(chat.send("iki", TurnResult()))
     assert engine.repo.job_stats() == {}
-    assert not any("memory brief" in c for c in calls)
+    assert len(calls) == 2  # the two replies, nothing else
 
 
 # ── REPL commands ────────────────────────────────────────────────────────────
@@ -506,15 +366,15 @@ async def test_memory_commands(mem, tmp_path, capsys):
     assert engine.repo.pinned_ids(engine.scope(chat.require_session())) == [1]
 
 
-async def test_direction_command(mem, tmp_path, capsys):
-    chat, _engine, _calls, briefs = mem
-    briefs.append({"about_past": False, "direction": "Ada is wary and keeps it short."})
+async def test_prompt_command(mem, tmp_path, capsys):
+    chat, _engine, _calls, _briefs = mem
     paths = resolve_paths(tmp_path)
     paths.ensure()
     repl = Repl(chat, Translator("en"), paths, show_stats=False)
     with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
-        inp.send_text("/direction\rSelam\r/direction\r/quit\r")
+        inp.send_text("/prompt\rSelam Ada\r/prompt\r/quit\r")
         await repl.run([])
     out = ANSI.sub("", capsys.readouterr().out)
-    assert "No direction yet" in out
-    assert "Ada is wary and keeps it short." in out
+    assert "Nothing sent yet in this chat." in out
+    assert "You are Ada in an ongoing one-on-one story with Ali." in out
+    assert "messages, about" in out and "tokens." in out

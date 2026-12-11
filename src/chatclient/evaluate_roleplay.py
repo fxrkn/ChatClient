@@ -205,23 +205,14 @@ async def play(config: Config, sc: RpScenario, models_dir: Path, memory: bool) -
         chat.new_session(model=config.models.chat, character_id=char.id)
         try:
             for text, asks in sc.turns:
-                done: set[str] = set()
                 result = TurnResult()
-                start: Callable[..., Any] = lambda r, t=text: chat.send(t, r)  # noqa: E731
-                retried = ""
-                t0 = time.perf_counter()
-                while True:  # the app's own retry rules (declined / repeated replies)
-                    result = TurnResult()
-                    async for _ in start(result):
-                        pass
-                    retry = chat.next_attempt(result, done)
-                    if retry is None:
-                        break
-                    retried, start = retry.reason, retry.start
+                t0 = time.perf_counter()  # the whole turn, whatever runs before the reply
+                async for _ in chat.send(text, result):
+                    pass
                 earlier = [m.content for m in chat.history() if m.role == "assistant"][:-1]
                 out.append(
                     Scored(sc.name, text, result.text, time.perf_counter() - t0,
-                           freshness.repetition(result.text, earlier[-4:]), retried, asks)
+                           freshness.repetition(result.text, earlier[-4:]), "", asks)
                 )  # fmt: skip
                 if engine is not None:
                     await engine.run_all()  # memory catches up between turns, as when idle

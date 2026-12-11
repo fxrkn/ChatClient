@@ -94,26 +94,30 @@ def test_card_system_prompt_replaces_rules_with_original_placeholder():
 
 def test_reminder_names_without_repeating_traits_or_post_history():
     card = Card(name="Alpha", personality="Gentle giant, slow to speak.")
-    r = compile_reminder(card, Card(name="Mira"))
-    assert "Alpha" in r and "Mira" in r
+    r = compile_reminder(card, Card(name="Mira"), default=True)
+    assert r == "Reply as Alpha only; Mira writes their own part."
     assert "Gentle giant" not in r  # traits repeated every turn get parroted back
+    assert compile_reminder(card, None, default=False) == ""
     card.post_history_instructions = "Keep {{char}} gruff with {{user}}."
-    assert compile_reminder(card, None) == "Keep Alpha gruff with User."
+    assert compile_reminder(card, None, default=False) == "Keep Alpha gruff with User."
 
 
 def test_format_examples_splits_blocks():
     assert format_examples("<START>\na\n<START>\nb") == "a\n---\nb"
 
 
-def test_reminder_goes_on_newest_user_turn_only(store):
+def test_background_goes_on_newest_user_turn_only(store):
     s = store.create_session(None)
     a = store.add_message(s.id, None, "user", "first")
     b = store.add_message(s.id, a.id, "assistant", "reply")
     c = store.add_message(s.id, b.id, "user", "second")
-    ctx = build_context("sys", store.branch(c.id), 4000, reminder="stay in character")
+    ctx = build_context(
+        "sys", store.branch(c.id), 4000, background="It rained all week.", user_name="Mira"
+    )
     assert ctx.messages[1].content == "first"
-    assert ctx.messages[-1].content.startswith("[Story note")
-    assert ctx.messages[-1].content.endswith("second")
+    assert ctx.messages[-1].content == (
+        "[Background, not written by Mira:\nIt rained all week.]\n\nsecond"
+    )
     # the stored message is untouched
     assert store.get_message(c.id).content == "second"
 
@@ -176,7 +180,7 @@ async def test_character_session_flow(chat, monkeypatch):
     assert msgs[0].role == "system" and "# Alpha" in msgs[0].content
     assert "Current date:" in msgs[0].content
     assert msgs[1].role == "assistant"  # greeting is part of the context
-    assert msgs[-1].content.endswith("Bir oda var mı?") and "Story note" in msgs[-1].content
+    assert msgs[-1].content == "Bir oda var mı?"  # a cloud model: nothing added to it
     assert seen["params"].stop == ["\nUser:"]
     # stored history stays clean
     assert chat.history()[-2].content == "Bir oda var mı?"
@@ -195,7 +199,7 @@ async def test_persona_changes_names_and_stop(chat):
 
 def test_plain_session_unchanged(chat):
     assert chat.character() is None
-    assert chat.reminder() is None
+    assert chat.reminder(chat.model_ref()) == ""
     assert chat.gen_params().stop is None
     assert chat.effective_system_prompt() == chat.config.system_prompt
 
@@ -210,6 +214,8 @@ def test_user_stop_setting_wins(chat):
 def test_reminder_can_be_disabled(chat):
     alpha = _alpha(chat)
     chat.new_session(model="echo:echo", character_id=alpha.id)
-    chat.config.roleplay.reminder = False
-    assert chat.reminder() is None
+    chat.config.roleplay.reminder = "on"
+    assert chat.reminder(chat.model_ref())
+    chat.config.roleplay.reminder = "off"
+    assert chat.reminder(chat.model_ref()) == ""
     assert isinstance(chat.gen_params(), GenParams)

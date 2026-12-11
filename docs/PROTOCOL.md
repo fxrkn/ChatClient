@@ -63,16 +63,8 @@ something, gets `busy` until the reply is done (reading requests are fine meanwh
 | `edit` | `text` | replace your last message, get a new reply |
 | `alt` | `step` (−1 / +1) | show the previous / next version of the last reply; +1 past the newest writes a new one |
 
-Events: `start` (`model`), `token` (`text`), and possibly `retry`:
-
-```json
-{"id": 7, "event": "retry", "reason": "repeat", "from": "ollama:x", "to": "ollama:x", "repetition": 0.92}
-```
-
-`retry` means the reply just streamed is being written again: `reason` is `refusal` (the
-model declined; the fallback model writes it) or `repeat` (it mostly repeated earlier
-replies). A `start` and new `token`s follow: clear the reply on screen and show the new
-one. The old version stays available through `alt`.
+Events: `start` (`model`), then `token`s (`text`). One request writes one reply: it is
+never rewritten on its own (a new version is the user's call, through `regen`).
 
 Result of a streaming request:
 
@@ -81,19 +73,15 @@ Result of a streaming request:
   "message": {"id": 41, "uuid": "…", "role": "assistant", "content": "Hello!", "model": "ollama:x",
               "created_at": "2026-11-14T10:00:00+00:00", "meta": {}},
   "model": "ollama:x", "cancelled": false, "finish_reason": "stop",
-  "refused": false, "repetition": 0.02,
-  "direction": "Lena is teasing; Kai wants a quick answer. Keep it short.",
-  "direction_error": "",
+  "refused": false,
   "stats": {"completion_tokens": 54, "prompt_tokens": 2870, "seconds": 2.1,
-            "first_token_seconds": 0.6, "recalled": 2, "conflicts": 0, "dropped_context": 0},
+            "first_token_seconds": 0.6, "recalled": 2, "dropped_context": 0},
   "alternatives": {"count": 2, "index": 1},
   "memory": {"struggling": false, "error": ""}
 }
 ```
 
-`direction` is the private note the memory brief wrote for this reply (empty when there was
-none: no character, memory off, or the brief failed); it is for display only. `direction_error` is why the latest brief failed (for example
-`openrouter: HTTP 402 …`), empty after a successful one; show it when `direction` is empty.
+`refused` is true when the provider said the model declined (its stop reason).
 `message` may be `null` if nothing was written. `alternatives.index` is 0-based.
 `memory.struggling` turns true when background memory work keeps failing (usually the
 model can't manage it); worth telling the user once, with `error`.
@@ -116,7 +104,8 @@ model can't manage it); worth telling the user once, with `error`.
 | `model.set` | `model` (`provider:model`) | `{model}` |
 | `content.set` | `mode` (`standard` / `mature`) | `{mode, scope}` — `scope`: `character` or `default` |
 | `private.set` | `on` (bool) | session |
-| `draft` | `text` | `{}` — send while the user types (e.g. after a short pause): memory is prepared so `send` doesn't wait for it |
+| `prompt.last` | — | `{messages: [{role, content}]}` — exactly what the model was sent for the latest reply in this session (empty in another session) |
+| `draft` | `text` | `{}` — does nothing any more (sending never waits for memory); kept so older clients keep working |
 
 A session:
 

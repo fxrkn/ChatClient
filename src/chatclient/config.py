@@ -60,7 +60,9 @@ class ProviderConfig(_Strict):
 
 
 class GenerationConfig(_Strict):
-    temperature: float | None = 0.8
+    # All unset by default: the model's own settings apply (Ollama models carry the
+    # values their makers recommend).
+    temperature: float | None = None
     top_p: float | None = None
     top_k: int | None = None
     min_p: float | None = None
@@ -78,7 +80,6 @@ class ModelsConfig(_Strict):
     chat: str = ""  # "provider:model"; empty = last used, else auto-detect
     utility: str = ""  # used later for summaries / memory extraction
     free_fallback: bool = True  # if a free OpenRouter model is busy, switch to another one
-    refusal_fallback: str = ""  # "provider:model" that rewrites a reply the chat model declined
 
 
 class UIConfig(_Strict):
@@ -131,8 +132,6 @@ class MemoryConfig(_Strict):
     )
     every_exchanges: int = Field(default=1, ge=1)  # memory pass after this many replies
     embeddings: str = "auto"  # semantic search: auto | off | fastembed[:model] | ollama:<model>
-    brief: bool = True  # the utility model reads each message before the reply (smart recall)
-    brief_timeout: float = Field(default=20.0, gt=0)  # seconds; then recall goes on without it
     keep_recent_messages: int = Field(default=12, ge=2)  # never summarised away / recalled twice
     summarize_after_tokens: int = Field(default=1500, ge=200)  # older text before a summary
     recall_tokens: int = Field(default=600, ge=0)  # budget for recalled memories per turn
@@ -149,10 +148,18 @@ class MemoryConfig(_Strict):
 
 class RoleplayConfig(_Strict):
     rules: str | None = None  # replaces the built-in narration rules for character chats
-    reminder: bool = True  # short in-character note next to the newest message
+    # One line next to your newest message ("Reply as X only"): auto = for local models
+    # (Ollama, localhost servers) only; a card's own post-history instructions always go.
+    reminder: Literal["auto", "on", "off"] = "auto"
     stop_at_user_turn: bool = True  # stop generating when the model starts writing as you
     content: Literal["standard", "mature"] = "standard"  # mature: adult fiction, no lectures
-    rewrite_repeats: bool = True  # a reply mostly recycled from earlier ones is rewritten once
+
+    @field_validator("reminder", mode="before")
+    @classmethod
+    def _old_bool(cls, v: object) -> object:
+        if isinstance(v, bool):  # older config files: true/false
+            return "auto" if v else "off"
+        return v
 
 
 class ImagesConfig(_Strict):
@@ -230,10 +237,9 @@ typing_indicator = true  # "<name> is typing… 2.1s" while waiting
 chat = ""                # empty = last used model, otherwise auto-detect a local server
 utility = ""             # model for background memory work; empty = the chat model
 free_fallback = true     # a busy free OpenRouter model is swapped for a working one (see /free)
-refusal_fallback = ""    # model that rewrites a declined reply, e.g. a local one (see /fallback)
 
-[generation]             # defaults; override per session with /set
-temperature = 0.8
+[generation]             # unset = the model's own settings; override per session with /set
+# temperature = 0.8
 # top_p = 0.95
 # top_k = 40
 # min_p = 0.05
@@ -245,10 +251,9 @@ temperature = 0.8
 max_tokens = 8192        # prompt budget for system prompt + history
 
 [roleplay]               # character chats (/char)
-reminder = true          # in-character note next to your newest message (keeps small models on track)
+reminder = "auto"        # one line next to your message: auto (local models only) | on | off
 stop_at_user_turn = true # cut the reply if the model starts writing your lines
 content = "standard"     # "mature": adult fiction, no lectures or disclaimers (see /content)
-rewrite_repeats = true   # a reply that mostly repeats earlier ones is rewritten once, automatically
 # rules = """..."""      # replace the built-in narration rules
 
 [images]                 # pictures of the scene (/pic setup walks through these)
@@ -267,8 +272,6 @@ enabled = true           # long-term memory: summaries, remembered facts, scene 
 scope = "character"      # character = a character remembers you across all your chats with it
 every_exchanges = 1      # update memory after every N replies (runs in the background)
 embeddings = "auto"      # meaning-based recall: auto (local model, ~0.2 GB once) | off
-brief = true             # the utility model reads each message (dates, what's relevant,
-                         # fact checks); prepared while you type. false = faster, simpler
 recall_tokens = 600      # space for recalled memories in each prompt
 summary_tokens = 900     # space for the "story so far"
 timezone = "auto"        # or e.g. "Europe/Istanbul"
@@ -322,6 +325,24 @@ context_tokens = 32000
 '''
 
 
+# Settings that existed once and were removed: still accepted in older config files
+# (ignored), so updating ChatClient never stops it from starting.
+RETIRED_KEYS = {
+    "memory": ("brief", "brief_timeout"),
+    "roleplay": ("rewrite_repeats",),
+    "models": ("refusal_fallback",),
+}
+
+
+def _drop_retired(data: dict) -> None:
+    for section, keys in RETIRED_KEYS.items():
+        table = data.get(section)
+        if isinstance(table, dict):
+            for key in keys:
+                if table.pop(key, None) is not None:
+                    log.info("config: [%s] %s is no longer used; ignored", section, key)
+
+
 def load_config(path: Path, *, create: bool = True) -> Config:
     """Load config from ``path``; write the commented default template if missing."""
     if not path.exists():
@@ -335,6 +356,7 @@ def load_config(path: Path, *, create: bool = True) -> Config:
         data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}: {e}") from e
+    _drop_retired(data)
     try:
         return Config.model_validate(data)
     except ValidationError as e:
