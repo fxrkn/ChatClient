@@ -148,6 +148,29 @@ async def test_a_remembered_memory(make):
     check("memory_recall", sent[-1])
 
 
+async def test_a_first_meeting_is_stated_as_a_fact(make):
+    chat, _engine, sent = make(local=True, memory=True)
+    await say(chat, "Do you remember what we talked about last week?")
+    check("first_meeting", sent[-1])
+
+
+async def test_their_history_and_the_facts_kept(make):
+    chat, engine, sent = make(local=True, memory=True)
+    s = chat.require_session()
+    scope = engine.scope(s)
+    for day, text in (("2026-12-08", "Ali told Mira about his job."),
+                      ("2026-12-10", "Ali moved to Bristol and baked a lemon cake.")):  # fmt: skip
+        chat.store.add_message(s.id, None, "user", "…", day=day, set_head=False)
+        engine.repo.add_summary(s.id, "day", text, day=day)
+    engine.repo.add_memory(scope, "Ali's cat is called Snow.", kind="fact", key="ali.cat.name",
+                           value="Snow", said_by="user", day="2026-12-08")  # fmt: skip
+    pinned = engine.repo.add_memory(scope, "Ali is allergic to nuts.", day="2026-12-08")
+    engine.repo.set_pinned(pinned.id, True)
+    engine.repo.add_memory(scope, "Ali laughed at the gulls.", kind="event", day="2026-12-10")
+    await say(chat, "Guess who knocked my mug over?")
+    check("known_history", sent[-1])
+
+
 async def test_a_long_break(make):
     chat, _, sent = make(local=True)
     await say(chat, "Good night, Mira.")

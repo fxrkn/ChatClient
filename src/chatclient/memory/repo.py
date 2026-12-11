@@ -483,6 +483,48 @@ class MemoryRepo:
         ).fetchall()
         return [r[0] for r in rows]
 
+    def known_facts(self, scope: Scope, limit: int = 40) -> list[Memory]:
+        """What the character always has in mind: pinned memories and the current value
+        of every keyed fact (a newer value has replaced the older one), newest first."""
+        where, args = scope.where()
+        rows = self.conn.execute(
+            f"SELECT * FROM memories WHERE {where} AND superseded_by IS NULL AND (pinned = 1 "
+            "OR (slot IS NOT NULL AND kind NOT IN ('event', 'insight'))) "
+            "ORDER BY pinned DESC, id DESC LIMIT ?",
+            (*args, limit),
+        ).fetchall()
+        return [_memory(r) for r in rows]
+
+    def first_day(self, scope: Scope) -> str | None:
+        """The first day on record: of a user message in this memory's chats, or of a
+        memory (one imported or added by hand may be older than any message)."""
+        sessions = self.scope_sessions(scope)
+        marks = ",".join("?" * len(sessions))
+        said = self.conn.execute(
+            f"SELECT MIN(local_day) FROM messages WHERE role = 'user' AND session_id IN ({marks})",
+            tuple(sessions),
+        ).fetchone()[0]
+        where, args = scope.where()
+        kept = self.conn.execute(
+            f"SELECT MIN(day) FROM memories WHERE {where} AND day IS NOT NULL", args
+        ).fetchone()[0]
+        days = [d for d in (said, kept) if d]
+        return min(days) if days else None
+
+    def recent_day_summaries(self, scope: Scope, before: str, days: int = 3) -> list[Summary]:
+        """Day summaries of the last ``days`` days that have one, before ``before``,
+        oldest first (a day talked about in two chats has two)."""
+        sessions = self.scope_sessions(scope)
+        marks = ",".join("?" * len(sessions))
+        rows = self.conn.execute(
+            f"SELECT * FROM summaries WHERE kind = 'day' AND day < ? AND session_id IN ({marks}) "
+            "ORDER BY day DESC, id",
+            (before, *sessions),
+        ).fetchall()
+        picked = [_summary(r) for r in rows]
+        keep = sorted({s.day for s in picked if s.day}, reverse=True)[:days]
+        return sorted((s for s in picked if s.day in keep), key=lambda s: (s.day or "", s.id))
+
     def pinned_ids(self, scope: Scope) -> list[int]:
         where, args = scope.where()
         rows = self.conn.execute(

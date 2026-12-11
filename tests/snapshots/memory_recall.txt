@@ -20,6 +20,9 @@ A photographer from Izmir.
 Ali: Is it always this windy?
 Mira: Only on days ending in y.
 
+## Mira and Ali so far
+They first talked on 2026-11-01.
+
 Current date: 2026-12-11 (Friday).
 
 ### assistant

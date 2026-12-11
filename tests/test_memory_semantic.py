@@ -242,11 +242,15 @@ async def test_no_insights_are_made_and_old_ones_are_not_recalled(setup):
 
     # one made by an older version: a guess about the user, kept but not sent
     old = engine.repo.add_memory(scope, "Ali is very attached to his cat.", kind="insight")
+
+    def sent() -> str:
+        return "\n".join(m.content for m in chat.last_prompt())
+
     await say(chat, "is Ali attached to his cat")
-    assert "very attached to his cat" not in chat.last_prompt()[-1].content
+    assert "very attached to his cat" not in sent()
     engine.repo.set_pinned(old.id, True)  # pinned by the user: their choice
     await say(chat, "is Ali attached to his cat")
-    assert "very attached to his cat" in chat.last_prompt()[-1].content
+    assert "very attached to his cat" in chat.last_prompt()[0].content  # always in mind
 
 
 # ── /memory status shows the semantic state ──────────────────────────────────

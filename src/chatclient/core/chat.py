@@ -599,6 +599,8 @@ class ChatService:
             query = last.content if last.role == "user" else ""
             visible = self._likely_visible(branch, budget, system)
             mem = await self.memory.prepare(self.refresh(), query, branch, visible)
+            if mem.known:  # after the card, before the story so far: changes rarely
+                system = f"{system}\n\n{mem.known}"
             story = mem.story
             if query and mem.background:
                 background.append(mem.background)
@@ -648,7 +650,12 @@ class ChatService:
         Same newest-first packing as build_context, leaving room for memory blocks."""
         assert self.memory is not None
         cfg = self.memory.cfg
-        room = budget - estimate_tokens(system) - cfg.summary_tokens - cfg.recall_tokens - 200
+        from chatclient.memory.engine import KNOWN_TOKENS  # memory imports this module
+
+        room = (
+            budget - estimate_tokens(system) - cfg.summary_tokens - cfg.recall_tokens
+            - KNOWN_TOKENS - 200
+        )  # fmt: skip
         out: set[int] = set()
         for i, m in enumerate(reversed(branch)):
             room -= estimate_tokens(m.content) + MESSAGE_OVERHEAD_TOKENS

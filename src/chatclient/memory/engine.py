@@ -58,6 +58,8 @@ QUOTE_CHARS = 240  # raw-message quotes in prompts
 INDEX_BATCH = 64
 CANDIDATES = {"memory": 12, "quote": 8, "day": 3}  # searched (and shown by /recall)
 PICK = {"memory": 5, "quote": 2, "day": 1}  # of those, what goes into a turn
+KNOWN_TOKENS = 400  # facts always in the system prompt (pinned + keyed)
+RECENT_DAYS = 3  # day summaries always in the system prompt
 # Semantic hits must be close in absolute terms and relative to the best hit; without a
 # floor a nearest neighbour always exists. (MiniLM scores related pairs ~0.35-0.55.)
 MIN_SIMILARITY = 0.3
@@ -114,6 +116,7 @@ class MemoryContext:
     story: list[StoryPart] = field(default_factory=list)  # for the system prompt
     recall: Recall = field(default_factory=Recall)
     background: str = ""  # the recall as plain text, next to the newest message
+    known: str = ""  # always in mind: their history so far and the facts kept (system)
 
 
 class MemoryEngine:
@@ -601,14 +604,55 @@ class MemoryEngine:
             return MemoryContext()
         visible = visible or set()
         story = self._story(session, {m.id for m in branch})
+        known, in_known = self.known(session)
         rec = Recall()
         if text:
             earlier = branch[:-1] if branch and branch[-1].role == "user" else branch
             previous = next((m.content for m in reversed(earlier) if m.role == "assistant"), "")
             cands = await self.candidates(session, text, branch, visible, context=previous[-600:])
-            rec = self._select(session, cands)
+            rec = self._select(session, cands, in_known)
         self.repo.mark_used([m.id for m in rec.memories])
-        return MemoryContext(story=story, recall=rec, background=self.format_recall(session, rec))
+        return MemoryContext(
+            story=story, recall=rec, background=self.format_recall(session, rec), known=known
+        )
+
+    def known(self, session: Session) -> tuple[str, set[str]]:
+        """What the character always has in mind, for the system prompt: how long the two
+        have been talking with the last few days, and the facts kept. Facts only, in the
+        same words every turn until something changes (cache-friendly). Also returns the
+        ids it holds ("M3", "D7") so recall doesn't send them twice."""
+        if not self.cfg.enabled or session.private or session.character_id is None:
+            return "", set()
+        scope = self.scope(session)
+        char, user = self.names(session)
+        today = self.today()
+        ids: set[str] = set()
+        parts: list[str] = []
+        first = self.repo.first_day(scope)
+        history = [f"## {char} and {user} so far"]
+        if first is None or first >= today.isoformat():
+            history.append(
+                f"No earlier conversations between {char} and {user} are on record: before "
+                "today, their shared past is only what the character sheet says."
+            )
+        else:
+            history.append(f"They first talked on {first}.")
+            for d in self.repo.recent_day_summaries(scope, today.isoformat(), RECENT_DAYS):
+                ids.add(f"D{d.id}")
+                history.append(f"- {_day_label(d.day or '', today)}: {d.content.strip()}")
+        parts.append("\n".join(history))
+        facts: list[str] = []
+        used = 0
+        for m in self.repo.known_facts(scope):
+            cost = estimate_tokens(m.content) + 2
+            if used + cost > KNOWN_TOKENS:
+                break
+            used += cost
+            ids.add(f"M{m.id}")
+            facts.append(f"- {m.content.strip()}")
+        if facts:
+            parts.append(f"## What {char} knows\n" + "\n".join(facts))
+        return "\n\n".join(parts), ids
 
     def _story(self, session: Session, ids: set[int]) -> list[StoryPart]:
         synopsis = self._valid_summaries(session, "synopsis", ids)
@@ -632,18 +676,21 @@ class MemoryEngine:
             used += cost
         return trimmed
 
-    def _select(self, session: Session, cands: Candidates) -> Recall:
-        """The best-ranked few, pinned memories first, within the token budget. Few on
-        purpose: every item that doesn't matter competes with the conversation."""
-        scope = self.scope(session)
-        memories = cands.memories[: PICK["memory"]]
+    def _select(self, session: Session, cands: Candidates, known: set[str] = frozenset()) -> Recall:
+        """The best-ranked few within the token budget, leaving out what the system prompt
+        already holds (``known``). Few on purpose: every item that doesn't matter
+        competes with the conversation. Plain chats have no known part: pinned memories
+        go here, first."""
+        memories = [m for m in cands.memories if f"M{m.id}" not in known][: PICK["memory"]]
         # Quote only the user's own words. The character's old prose, quoted back, is
         # copied by small models (same images, same sentences) and feeds a loop; what it
         # said that matters is already in the memories.
         quotes = [q for q in cands.quotes if q.role == "user"][: PICK["quote"]]
-        days = cands.days[: PICK["day"]]
-        pinned = [m for i in self.repo.pinned_ids(scope) if (m := self.repo.get_memory(i))]
-        memories = pinned + [m for m in memories if m.id not in {p.id for p in pinned}]
+        days = [d for d in cands.days if f"D{d.id}" not in known][: PICK["day"]]
+        if session.character_id is None:
+            scope = self.scope(session)
+            pinned = [m for i in self.repo.pinned_ids(scope) if (m := self.repo.get_memory(i))]
+            memories = pinned + [m for m in memories if m.id not in {p.id for p in pinned}]
 
         out = Recall()
         used = 0
@@ -682,6 +729,17 @@ class MemoryEngine:
         data = tasks.parse_json(raw) or {}
         spans = tasks.parse_dates(data.get("dates"))
         return sorted({d.isoformat() for a, b in spans for d in _days(a, b)})
+
+
+def _day_label(day: str, today: date) -> str:
+    """ "2026-12-11 (Friday, yesterday)": the date, its weekday and how long ago."""
+    try:
+        d = date.fromisoformat(day)
+    except ValueError:
+        return day
+    ago = (today - d).days
+    when = "yesterday" if ago == 1 else f"{ago} days ago"
+    return f"{day} ({d.strftime('%A')}, {when})"
 
 
 def calendar(today: date, days: int = 14) -> str:
