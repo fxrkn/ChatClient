@@ -682,13 +682,7 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     "panel_older": {"en": "older messages: scroll up", "tr": "daha eski mesajlar: yukarı kaydırın"},
     "panel_personality": {"en": "Personality", "tr": "Kişilik"},
-    "panel_scene": {"en": "Now", "tr": "Şu an"},
     "panel_memories": {"en": "Remembers", "tr": "Hatırladıkları"},
-    "panel_location": {"en": "place", "tr": "yer"},
-    "panel_time": {"en": "time", "tr": "zaman"},
-    "panel_activity": {"en": "doing", "tr": "olay"},
-    "panel_mood": {"en": "mood", "tr": "ruh hâli"},
-    "panel_relationship": {"en": "between you", "tr": "aranızda"},
     "setup_title": {"en": "Welcome to ChatClient!", "tr": "ChatClient'a hoş geldiniz!"},
     "setup_intro": {
         "en": "Let's get you chatting in a minute. You can rerun this anytime with /setup.",
@@ -803,11 +797,6 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "{n} messages, about {tokens} tokens.",
         "tr": "{n} mesaj, yaklaşık {tokens} token.",
     },
-    "scene_none": {
-        "en": "No scene recorded yet (it updates as you chat).",
-        "tr": "Henüz sahne kaydı yok (sohbet ettikçe güncellenir).",
-    },
-    "scene_cleared": {"en": "Scene cleared.", "tr": "Sahne temizlendi."},
     "summary_none": {
         "en": "No summaries yet (they appear as the chat grows).",
         "tr": "Henüz özet yok (sohbet uzadıkça oluşur).",
@@ -883,7 +872,6 @@ COMMAND_DOCS: tuple[CommandDoc, ...] = (
     CommandDoc("/day", "", "what happened on a day (/day yesterday, /day 12 October)", "bir günde ne oldu (/day dün, /day 12 Ekim)"),
     CommandDoc("/summary", "", "the story so far", "hikâye şimdiye kadar"),
     CommandDoc("/prompt", "", "exactly what the model was sent for the last reply", "son yanıt için modele tam olarak ne gönderildi"),
-    CommandDoc("/scene", "", "current scene: place, time, mood, relationship", "mevcut sahne: yer, zaman, ruh hâli, ilişki"),
     CommandDoc("/persona", "", "tell characters who you are (/persona set · export · import <file>)", "karakterlere kim olduğunuzu anlatın (/persona set · export · import <dosya>)"),
     CommandDoc("/system", "", "show or set this session's system prompt", "bu oturumun sistem istemini göster/ayarla"),
     CommandDoc("/set", "", "show or set generation parameters (/set temperature 0.9)", "üretim parametrelerini göster/ayarla (/set temperature 0.9)"),

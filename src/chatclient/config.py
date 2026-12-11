@@ -96,7 +96,7 @@ class UIConfig(_Strict):
     character_colors: bool = True  # each character's name in its own colour
     typing_indicator: bool = True  # "<name> is typing… 2.1s" while waiting for a reply
     # inline: one column, like a normal terminal; panel: full screen, the chat on the left
-    # and the character (picture, personality, scene, memories) on the right (/layout)
+    # and the character (picture, personality, memories) on the right (/layout)
     layout: Literal["inline", "panel"] = "inline"
     panel_width: int = Field(default=34, ge=20, le=80)  # columns of the side panel
 
@@ -128,7 +128,7 @@ class UIConfig(_Strict):
 class MemoryConfig(_Strict):
     timezone: str = "auto"  # "auto" = system timezone, or an IANA name like "Europe/Istanbul"
     day_boundary: str = "04:00"  # a chat at 01:30 still belongs to the previous day
-    enabled: bool = True  # long-term memory: summaries, remembered facts, scene
+    enabled: bool = True  # long-term memory: summaries and remembered facts
     scope: Literal["character", "session"] = (
         "character"  # share memories across a character's chats
     )
@@ -270,7 +270,7 @@ inline = "auto"          # show pictures in the terminal (Sixel): "auto", "sixel
 open = false             # also open them in the image viewer (always done when not inline)
 
 [memory]
-enabled = true           # long-term memory: summaries, remembered facts, scene state
+enabled = true           # long-term memory: summaries and remembered facts
 scope = "character"      # character = a character remembers you across all your chats with it
 every_exchanges = 1      # update memory after every N replies (runs in the background)
 embeddings = "auto"      # meaning-based recall: auto (local model, ~0.2 GB once) | off

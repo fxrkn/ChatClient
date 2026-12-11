@@ -37,7 +37,7 @@ def test_parse_pass_tolerates_fences_trailing_commas_and_loose_values():
    "Ali kahveyi şekersiz içer.",
    {"content": "   "},
  ],
- "scene": {"location": "Liman", "mood": "huzurlu", "threads": "haritanın sırrı", "time": "unknown"},
+ "scene": {"location": "Liman", "mood": "huzurlu"},
 }
 ```"""
     res = parse_pass(raw)
@@ -46,7 +46,7 @@ def test_parse_pass_tolerates_fences_trailing_commas_and_loose_values():
     ]  # fmt: skip
     assert res.memories[0].importance == 0.8 and res.memories[0].people == ["Ali", "Ayşe"]
     assert (res.memories[1].key, res.memories[1].value) == ("Ali.cat.name", "Pamuk")
-    assert res.scene == {"location": "Liman", "mood": "huzurlu", "threads": ["haritanın sırrı"]}
+    assert not hasattr(res, "scene")  # a scene sent anyway is ignored
     assert parse_json("no json here") is None
     assert parse_pass("[1, 2]") is None
 
@@ -125,15 +125,6 @@ def test_job_queue(store):
     assert repo.job_stats()["pending"] == 3
 
 
-def test_scene_update_does_not_reorder_sessions(store):
-    a = store.create_session(None)
-    store.create_session(None)
-    before = [x.session.id for x in store.list_sessions()]
-    MemoryRepo(store).set_scene(a.id, {"location": "Liman"})
-    assert [x.session.id for x in store.list_sessions()] == before
-    assert store.get_session(a.id).scene == {"location": "Liman"}
-
-
 # ── the engine end to end (a fake "utility model") ───────────────────────────
 
 PASS_JSON = {
@@ -142,7 +133,6 @@ PASS_JSON = {
          "importance": 5, "people": ["Ali"], "place": "Deniz Feneri"},
         {"content": "Ali çayını şekersiz içer.", "kind": "preference", "importance": 3},
     ],
-    "scene": {"location": "Eski liman", "mood": "meraklı", "threads": ["haritanın sırrı"]},
 }  # fmt: skip
 
 
@@ -189,8 +179,8 @@ async def drain(agen):
     return [ev async for ev in agen]
 
 
-async def test_memory_pass_extracts_memories_entities_and_scene(mem):
-    chat, engine, _calls, _briefs = mem
+async def test_memory_pass_extracts_memories_and_entities(mem):
+    chat, engine, calls, _briefs = mem
     await drain(chat.send("Deniz fenerinde bir harita bulduk!", TurnResult()))
     assert engine.repo.job_stats() == {}  # one reply: not due yet (every_exchanges=2)
     await drain(chat.send("Çayımı şekersiz içerim bu arada.", TurnResult()))
@@ -199,7 +189,8 @@ async def test_memory_pass_extracts_memories_entities_and_scene(mem):
     scope = engine.scope(chat.require_session())
     contents = [m.content for m in engine.repo.list_memories(scope)]
     assert "Ali deniz fenerinde mühürlü bir harita buldu." in contents
-    assert chat.refresh().scene["location"] == "Eski liman"
+    asked = next(c for c in calls if "Return ONLY a JSON object" in c)
+    assert '"scene"' not in asked and "threads" not in asked  # no scene asked for
     await drain(chat.send("bir", TurnResult()))
     await drain(chat.send("iki", TurnResult()))
     await engine.run_all()
@@ -212,14 +203,12 @@ async def test_recall_brings_related_memories_as_background(mem):
     yesterday = (engine.today() - timedelta(days=1)).isoformat()
     engine.repo.add_memory(scope, "Ali deniz fenerinde mühürlü bir harita buldu.",
                            place="Deniz Feneri", day=yesterday, importance=0.9)  # fmt: skip
-    engine.repo.set_scene(chat.session.id, {"location": "Eski liman", "mood": "meraklı"})
     r = TurnResult()
     await drain(chat.send("Deniz fenerinde bulduğumuz harita nerede?", r))
     assert len(calls) == 1  # no model before the reply
     last = r.context.messages[-1].content
     assert last.startswith("[Background, not part of Ali's message:\nAda remembers:")
     assert f"({yesterday} · Deniz Feneri) Ali deniz fenerinde mühürlü bir harita buldu." in last
-    assert "Eski liman" not in last and "meraklı" not in last  # the scene is not sent
     assert r.recalled == 1
     assert chat.last_user_message().content == "Deniz fenerinde bulduğumuz harita nerede?"
 
@@ -347,7 +336,7 @@ async def test_memory_commands(mem, tmp_path, capsys):
         "Deniz fenerinde harita bulduk\r" "Çay şekersiz\r"
         "/memory run\r" "/memory\r" "/memory add Ali'nin kedisi Pamuk\r"
         "/memory pin 1\r" "/memory delete 2\r" "/memory pamuk\r"
-        "/recall harita\r" "/scene\r" "/summary\r" "/day dün\r" "/memory status\r" "/quit\r"
+        "/recall harita\r" "/summary\r" "/day dün\r" "/memory status\r" "/quit\r"
     )  # fmt: skip
     paths = resolve_paths(tmp_path)
     paths.ensure()
@@ -360,7 +349,6 @@ async def test_memory_commands(mem, tmp_path, capsys):
     assert "Ali deniz fenerinde mühürlü bir harita buldu." in out
     assert "Pinned #1" in out and "Forgot #2" in out
     assert "Ali'nin kedisi Pamuk" in out
-    assert "Eski liman" in out
     assert "No day summary for 2026-11-12 yet." in out  # the model resolved "dün"
     assert "memories (shared across this character's chats)" in out
     assert engine.repo.pinned_ids(engine.scope(chat.require_session())) == [1]

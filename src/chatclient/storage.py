@@ -12,8 +12,8 @@ import logging
 import sqlite3
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass, field
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from datetime import tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -247,6 +247,13 @@ def _m007_no_conflicts(conn: sqlite3.Connection) -> None:
     conn.execute("DROP TABLE IF EXISTS conflicts")
 
 
+def _m008_no_scene(conn: sqlite3.Connection) -> None:
+    """The scene (place, mood, threads…) is no longer recorded: the history shows it.
+    SQLite before 3.35 can't drop a column: there it stays, unused."""
+    with suppress(sqlite3.OperationalError):
+        conn.execute("ALTER TABLE sessions DROP COLUMN scene_json")
+
+
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m001_init,
     _m002_characters,
@@ -255,6 +262,7 @@ MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m005_private,
     _m006_files,
     _m007_no_conflicts,
+    _m008_no_scene,
 ]
 
 
@@ -271,7 +279,6 @@ class Session:
     updated_at: str
     character_id: int | None = None
     persona_id: int | None = None
-    scene: dict[str, Any] = field(default_factory=dict)  # place, time, mood… (memory pass)
     private: bool = False  # nothing from it is remembered, indexed or recalled elsewhere
     uuid: str = ""
     log_size: int = 0  # bytes of the chat file already in the database
@@ -319,7 +326,6 @@ def _session(row: sqlite3.Row) -> Session:
         updated_at=row["updated_at"],
         character_id=row["character_id"],
         persona_id=row["persona_id"],
-        scene=json.loads(row["scene_json"] or "{}"),
         private=bool(row["private"]),
         uuid=row["uuid"] or "",
         log_size=row["log_size"] or 0,
@@ -663,16 +669,6 @@ class Store:
             )
             self._set_log_size(session_id, size)
 
-    def set_scene(self, session_id: int, scene: dict[str, Any]) -> None:
-        """Not via update_session: background updates must not reorder the session list."""
-        size = self._append(session_id, {"t": "set", "scene": scene or None})
-        with self.tx():
-            self.conn.execute(
-                "UPDATE sessions SET scene_json = ? WHERE id = ?",
-                (json.dumps(scene, ensure_ascii=False) if scene else None, session_id),
-            )
-            self._set_log_size(session_id, size)
-
     def forget_session_memory(self, session_id: int) -> None:
         """Drop everything memory derived from a session (notes, summaries, vectors,
         queued work). The messages themselves stay."""
@@ -688,7 +684,6 @@ class Store:
                 "DELETE FROM kv WHERE key IN (?, ?)",
                 (f"memory_cursor:{session_id}", f"reflect_cursor:{session_id}:None"),
             )
-        self.set_scene(session_id, {})
 
     def delete_session(self, session_id: int) -> None:
         s = self.get_session(session_id)

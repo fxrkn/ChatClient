@@ -2,8 +2,7 @@
 
 Background pipeline (after replies, paused while a reply streams):
   0. index        every message/memory/summary → a vector            (local, no LLM)
-  1. memory_pass  facts with stable keys (a newer value replaces), events, scene
-                                                                         (utility LLM)
+  1. memory_pass  facts with stable keys (a newer value replaces), events (utility LLM)
   2. segment/day/synopsis summaries                                     (utility LLM)
 
 Memory records what happened and what is true; it draws no conclusions of its own.
@@ -49,7 +48,6 @@ from chatclient.utility import utility_spec
 
 log = logging.getLogger(__name__)
 
-SCENE_FACTS = ("location", "time", "relationship")  # kept when a memory pass forgets them
 STRUGGLING_AFTER = 3  # failed memory jobs in a row before the user is told
 LAST_OK_KEY = "memory_last_ok"  # when a memory job last succeeded
 CURSOR_KEY = "memory_cursor:{session}"
@@ -375,7 +373,7 @@ class MemoryEngine:
         scope = self.scope(session)
         char, user = self.names(session)
         prompt = tasks.memory_pass_prompt(
-            char, user, session.scene, self.repo.recent_contents(scope),
+            char, user, self.repo.recent_contents(scope),
             self._lines(session, new), self.repo.fact_keys(scope),
         )  # fmt: skip
         raw = await self._complete(ref, prompt, max_tokens=1000, schema=tasks.PASS_SCHEMA)
@@ -409,15 +407,6 @@ class MemoryEngine:
                     self.repo.supersede(memory.id, old.id)
                 else:
                     self.repo.supersede(old.id, memory.id)
-        if result.scene:
-            # The model describes the scene as it is now; what it leaves out has ended
-            # (a finished activity, a closed thread). Only the lasting facts are kept
-            # when a small model forgets to repeat them.
-            new = dict(result.scene)
-            for k in SCENE_FACTS:
-                if not new.get(k) and session.scene.get(k):
-                    new[k] = session.scene[k]
-            self.repo.set_scene(session.id, new)
         self.store.kv_set(cursor_key, str(last.id))
 
     @staticmethod

@@ -19,8 +19,6 @@ from chatclient.providers.base import ChatMessage, GenParams, Provider, ThinkFil
 
 log = logging.getLogger(__name__)
 
-SCENE_KEYS = ("location", "time", "mood", "activity", "relationship", "threads")
-
 
 async def complete(
     provider: Provider,
@@ -91,15 +89,8 @@ PASS_SCHEMA: dict[str, Any] = {
                 "required": ["content", "kind", "importance"],
             },
         },
-        "scene": {
-            "type": "object",
-            "properties": {
-                "location": _STR, "time": _STR, "mood": _STR, "activity": _STR,
-                "relationship": _STR, "threads": {"type": "array", "items": _STR},
-            },
-        },
     },
-    "required": ["memories", "scene"],
+    "required": ["memories"],
 }  # fmt: skip
 
 
@@ -149,7 +140,6 @@ class MemoryItem(BaseModel):
 
 class PassResult(BaseModel):
     memories: list[MemoryItem] = Field(default_factory=list)
-    scene: dict[str, Any] = Field(default_factory=dict)
 
 
 def parse_pass(text: str) -> PassResult | None:
@@ -169,23 +159,7 @@ def parse_pass(text: str) -> PassResult | None:
                 items.append(MemoryItem.model_validate(raw))
             except ValueError as e:
                 log.debug("skipping malformed memory %r: %s", raw, e)
-    scene_raw = data.get("scene") if isinstance(data.get("scene"), dict) else {}
-    scene: dict[str, Any] = {}
-    for key in SCENE_KEYS:
-        val = scene_raw.get(key)
-        if key == "threads":
-            if isinstance(val, str):
-                val = [val]
-            vals = [str(x).strip() for x in val or [] if str(x).strip()]
-            if vals:
-                scene[key] = vals[:5]
-        elif (
-            val is not None
-            and str(val).strip()
-            and str(val).strip().lower() not in ("null", "none", "unknown")
-        ):
-            scene[key] = str(val).strip()
-    return PassResult(memories=items[:8], scene=scene)
+    return PassResult(memories=items[:8])
 
 
 # ── prompts ─────────────────────────────────────────────────────────────────
@@ -205,14 +179,12 @@ def transcript(lines: Sequence[tuple[str, str, str]]) -> str:
 def memory_pass_prompt(
     char: str,
     user: str,
-    scene: dict[str, Any],
     known: Sequence[str],
     lines: Sequence[tuple[str, str, str]],
     fact_keys: Sequence[tuple[str, str]] = (),
 ) -> list[ChatMessage]:
     known_txt = "\n".join(f"- {k}" for k in known) or "(none yet)"
     keys_txt = "\n".join(f"- {k} = {v}" for k, v in fact_keys) or "(none yet)"
-    scene_txt = json.dumps(scene, ensure_ascii=False) if scene else "(unknown)"
     task = f"""Characters: {char} (the AI) and {user}.
 
 Already remembered (do NOT repeat these):
@@ -221,8 +193,6 @@ Already remembered (do NOT repeat these):
 Known fact keys (key = current value):
 {keys_txt}
 
-Current scene: {scene_txt}
-
 New conversation:
 {transcript(lines)}
 
@@ -230,9 +200,7 @@ Return ONLY a JSON object:
 {{"memories": [{{"content": "one self-contained sentence", "kind": "event|fact|preference|relationship|plan|place",
    "importance": 1-5, "people": ["names involved"], "place": "place name or null",
    "story_time": "time inside the story or null", "said_by": "{user} or {char}",
-   "fact": {{"key": "stable key", "value": "its value"}} or null}}],
-  "scene": {{"location": "...", "time": "...", "mood": "{char}'s mood", "activity": "what is happening",
-   "relationship": "how {char} and {user} relate now", "threads": ["open questions or plans"]}}}}
+   "fact": {{"key": "stable key", "value": "its value"}} or null}}]}}
 
 Rules: at most 6 memories; only lasting, new information worth remembering weeks later
 (facts about {user}, promises, events, discoveries, feelings, names, places); skip small talk.
@@ -244,9 +212,7 @@ Write each memory so it makes sense on its own.
 For a fact that has one value at a time, fill "fact" with a short key in English such as
 "{user}.cat.name", "{user}.job", "{user}.sister.city". If the fact is already in the known
 fact keys, reuse that exact key, even when the new value is different (a changed or
-contradicting value must be recorded under the same key).
-The scene describes the situation right now, in full: "threads" holds only plans or questions
-still open now; leave out what is finished or no longer being talked about."""
+contradicting value must be recorded under the same key)."""
     return [ChatMessage("system", SYSTEM), ChatMessage("user", task)]
 
 

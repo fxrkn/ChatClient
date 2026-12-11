@@ -884,8 +884,6 @@ class Repl(
                 await self.memory_command(arg)
             case "/recall":
                 await self.recall_command(arg)
-            case "/scene":
-                self.scene_command(arg)
             case "/summary":
                 self.summary_command()
             case "/prompt":

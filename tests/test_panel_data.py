@@ -26,7 +26,7 @@ def test_no_character_uses_the_title(chat):
     assert d.model == "echo:echo" and not d.private
 
 
-def test_character_scene_memories_and_picture(chat, tmp_path):
+def test_character_memories_and_picture(chat, tmp_path):
     chat.memory = MemoryEngine(
         chat.config.model_copy(update={"memory": MemoryConfig(embeddings="off")}),
         chat.store,
@@ -35,7 +35,6 @@ def test_character_scene_memories_and_picture(chat, tmp_path):
     char = chat.store.add_character("ai", ALPHA)
     chat.new_session(model="echo:echo", character_id=char.id)
     s = chat.require_session()
-    chat.store.set_scene(s.id, {"location": "a harbour", "mood": " ", "time": "dusk", "x": "no"})
     scope = chat.memory.scope(s)
     for i in range(7):
         chat.memory.repo.add_memory(scope, f"fact {i}", kind="preference")
@@ -43,7 +42,7 @@ def test_character_scene_memories_and_picture(chat, tmp_path):
 
     d = panel_data(chat, pic)
     assert d.name == "Alpha" and d.personality == ["Calm test personality"]
-    assert d.scene == {"location": "a harbour", "time": "dusk"}
+    assert d.scene == {}  # no longer recorded; the field stays for --serve clients
     assert len(d.memories) == 5
     assert set(d.memories[0]) == {"content", "pinned", "kind"}
     assert d.picture == str(pic.resolve())

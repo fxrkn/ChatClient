@@ -176,7 +176,7 @@ async def test_panel_without_a_character(client):
     assert got["content"] in ("standard", "mature")
 
 
-async def test_panel_for_a_character_with_scene_and_memories(client, chat, tmp_path, monkeypatch):
+async def test_panel_for_a_character_with_memories(client, chat, tmp_path, monkeypatch):
     from chatclient.config import MemoryConfig
     from chatclient.memory.engine import MemoryEngine
 
@@ -188,7 +188,6 @@ async def test_panel_for_a_character_with_scene_and_memories(client, chat, tmp_p
     char = chat.store.add_character("ai", ALPHA)
     await client.call("session.new", character="Alpha")
     s = chat.require_session()
-    chat.store.set_scene(s.id, {"location": "a harbour", "mood": " ", "time": "dusk", "x": "no"})
     chat.memory.repo.add_memory(chat.memory.scope(s), "Alpha likes rain.", kind="preference")
     pic = tmp_path / "shot.png"
     pic.write_bytes(b"png")
@@ -196,7 +195,7 @@ async def test_panel_for_a_character_with_scene_and_memories(client, chat, tmp_p
 
     got = (await client.call("panel"))["result"]
     assert got["name"] == "Alpha" and got["personality"] == ["Calm test personality"]
-    assert got["scene"] == {"location": "a harbour", "time": "dusk"}  # blanks and unknown keys out
+    assert got["scene"] == {}  # no longer recorded; kept so older clients keep working
     assert got["memories"] == [
         {"content": "Alpha likes rain.", "pinned": False, "kind": "preference"}
     ]

@@ -208,11 +208,6 @@ class MemoryRepo:
         self.store = store
         self.conn = store.conn
 
-    # ── scene ───────────────────────────────────────────────────────────────
-
-    def set_scene(self, session_id: int, scene: dict[str, Any]) -> None:
-        self.store.set_scene(session_id, scene)
-
     # ── memories ────────────────────────────────────────────────────────────
 
     def add_memory(

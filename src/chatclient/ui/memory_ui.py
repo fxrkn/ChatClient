@@ -56,7 +56,7 @@ class MemoryCommands:
             finally:
                 self.job_task = None
             if did and self.panel is not None:
-                self.panel.refresh()  # new memories, a new scene
+                self.panel.refresh()  # new memories
             if not did:
                 await asyncio.sleep(3)
 
@@ -159,7 +159,7 @@ class MemoryCommands:
                 detail += " · " + self.t("semantic_waiting_n", n=waiting)
         self.info(self.t("semantic_status", state=self.t(f"semantic_{sem}"), detail=detail))
 
-    # ── /recall, /scene, /summary, /day ─────────────────────────────────────
+    # ── /recall, /summary, /day ─────────────────────────────────────────────
 
     async def recall_command(self: Repl, text: str) -> None:
         if not text.strip():
@@ -184,21 +184,6 @@ class MemoryCommands:
             )
         if not rec.count:
             self.info(self.t("memory_none"))
-
-    def scene_command(self: Repl, arg: str) -> None:
-        engine = self.engine()
-        s = self.chat.refresh()  # updated in the background
-        if arg.strip().lower() == "clear":
-            engine.repo.set_scene(s.id, {})
-            self.chat.refresh()
-            self.info(self.t("scene_cleared"))
-            return
-        if not s.scene:
-            self.info(self.t("scene_none"))
-            return
-        for key, value in s.scene.items():
-            shown = "; ".join(value) if isinstance(value, list) else str(value)
-            self.console.print(f"  {key:<13} {shown}", style=self.style("text"), markup=False)
 
     def prompt_command(self: Repl) -> None:
         """Show exactly what the model was sent for the last reply."""

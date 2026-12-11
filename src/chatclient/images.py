@@ -411,10 +411,9 @@ def look_prompt(card: Card, style: str) -> list[ChatMessage]:
     ))]  # fmt: skip
 
 
-def scene_prompt(card: Card, look: str, user_look: str, scene: dict[str, Any],
-                 recent: list[tuple[str, str]], wish: str, style: str) -> list[ChatMessage]:  # fmt: skip
+def scene_prompt(card: Card, look: str, user_look: str, recent: list[tuple[str, str]],
+                 wish: str, style: str) -> list[ChatMessage]:  # fmt: skip
     convo = "\n".join(f"{who}: {text[-700:]}" for who, text in recent)
-    facts = ", ".join(f"{k}: {v}" for k, v in scene.items() if isinstance(v, str))
     extra = (
         f"\n\nThe user asks for: {wish}\nThis decides what the picture shows: build the "
         "pose, action and framing around it, even if the story was elsewhere; keep from "
@@ -426,7 +425,6 @@ def scene_prompt(card: Card, look: str, user_look: str, scene: dict[str, Any],
         f"Write the prompt for an image of the moment the conversation below has reached, "
         f"as {STYLE[style]}.\n\n{card.name} looks like this (use it as it is): {look}\n"
         + (f"The user looks like this: {user_look}\n" if user_look else "")
-        + (f"Scene: {facts}\n" if facts else "")
         + f"\nLatest messages:\n{convo}{extra}\n\n"
         "Most important first: who is in the picture (e.g. 1girl, 1boy), what is happening "
         "and the pose, clothing or nudity as it is now, the framing and camera angle, the "
@@ -691,8 +689,7 @@ class ImageMaker:
             ref = self._utility()
             scene = await _ask(
                 self.chat.registry.get(ref.provider), ref.model,
-                scene_prompt(char.card, look, user_look, self.chat.refresh().scene, recent,
-                             wish, self.cfg.style),
+                scene_prompt(char.card, look, user_look, recent, wish, self.cfg.style),
             )  # fmt: skip
         prompt = assemble(self.cfg.quality, look, scene, mature, self.cfg.style, exact, extra)
         negative = negative_for(workflow.negative_text if workflow else "", self.cfg.negative)

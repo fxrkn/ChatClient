@@ -306,6 +306,6 @@ def test_only_the_users_own_words_are_quoted_back(tmp_path):
 def test_memory_pass_asks_for_facts_not_style():
     from chatclient.memory.tasks import memory_pass_prompt
 
-    prompt = memory_pass_prompt("Mira", "Sam", {}, [], [("2026-11-13", "Mira", "x")])[-1].content
+    prompt = memory_pass_prompt("Mira", "Sam", [], [("2026-11-13", "Mira", "x")])[-1].content
     assert "Never record how something was described" in prompt
     assert "probably made up" in prompt

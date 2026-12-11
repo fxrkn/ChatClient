@@ -285,7 +285,7 @@ class Library:
         events.append(
             {
                 "t": "set", "at": s.updated_at, "head": store.uuid_of_message(s.head_message_id),
-                "scene": s.scene or None, "archived": s.archived,
+                "archived": s.archived,
             }
         )  # fmt: skip
         path = self.chat_path(store, s)
@@ -354,8 +354,7 @@ class Library:
                     elif key in ("character", "persona"):
                         c = store.character_by_uuid(ids.ref(value))
                         fields[f"{key}_id"] = c.id if c else None
-                    elif key == "scene":
-                        store.set_scene(session.id, value or {})
+                    # other keys, e.g. "scene" in files from older versions, are skipped
                     elif key in ("title", "model", "system_prompt", "params"):
                         fields[key] = value
                     elif key in ("archived", "private"):

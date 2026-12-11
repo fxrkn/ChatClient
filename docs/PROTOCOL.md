@@ -128,7 +128,7 @@ beside the chat, so another front end can draw the same layout:
 {"picture": "C:\\...\\characters\\Lena\\images\\20261114-131502-1a2b3c4d.png",
  "name": "Lena", "title": "Lena", "age": 27, "content": "mature", "private": false,
  "personality": ["warm", "curious"],
- "scene": {"location": "a harbour café", "time": "dusk", "mood": "relaxed"},
+ "scene": {},
  "memories": [{"content": "Sam likes tea.", "pinned": true, "kind": "preference"}],
  "model": "ollama:x"}
 ```
@@ -136,16 +136,17 @@ beside the chat, so another front end can draw the same layout:
 - `picture`: absolute path of the newest picture of this conversation, or `null`.
 - Without a character: `name`, `age` and `picture` are `null` and `personality` is `[]`;
   show `title` instead.
-- `scene` has only the filled keys of `location`, `time`, `activity`, `mood`,
-  `relationship`. `memories` are the latest 5 (pinned first); always `[]` in private chats.
+- `scene` is always `{}`: the scene is no longer recorded (the field stays so older
+  clients keep working). `memories` are the latest 5 (pinned first); always `[]` in
+  private chats.
 - `personality` is at most 4 short lines (labels removed); `age` is the age the card states.
 
 The server sends a notification (no `id`) when the panel is out of date; call `panel`
 again, ideally not more than once per notification burst:
 
 ```
-← {"event":"panel","why":"reply"}     after a reply (also the scene may change soon)
-← {"event":"panel","why":"memory"}    a background memory job finished (scene, memories)
+← {"event":"panel","why":"reply"}     after a reply
+← {"event":"panel","why":"memory"}    a background memory job finished (memories)
 ← {"event":"panel","why":"picture"}   a picture is ready
 ```
 

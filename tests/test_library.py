@@ -93,6 +93,29 @@ async def test_the_index_is_rebuilt_from_the_files(home):
     store2.close()
 
 
+async def test_a_chat_file_from_an_older_version_with_a_scene_still_opens(home):
+    root, _lib, store, chat = home
+    chat.new_session(model="echo:echo")
+    await say(chat, "hello")
+    (path,) = (root / "plain-chats").glob("*.jsonl")
+    with open(path, "a", encoding="utf-8") as f:  # older versions recorded the scene
+        f.write(json.dumps({"t": "set", "scene": {"location": "a harbour"}}) + "\n")
+        f.write(json.dumps({"t": "set", "scene": {"mood": "calm"}, "title": "Harbour"}) + "\n")
+    store.close()
+    (root / "index.db").unlink()
+    for extra in root.glob("index.db-*"):
+        extra.unlink()
+    _lib, store2, chat2 = open_home(root)
+    s = store2.latest_session()
+    chat2.open_session(s.id)
+    assert [m.role for m in chat2.history()] == ["user", "assistant"]
+    assert chat2.history()[0].content == "hello"
+    assert s.title == "Harbour"  # the rest of the event still applies
+    cols = [r[1] for r in store2.conn.execute("PRAGMA table_info(sessions)")]
+    assert "scene_json" not in cols
+    store2.close()
+
+
 async def test_changes_made_to_the_files_are_picked_up(home):
     root, _lib, store, chat = home
     chat.new_session(model="echo:echo")

@@ -473,7 +473,7 @@ class Server:
             finally:
                 self.job_task = None
             if did:
-                self.changed("memory")  # the scene or the memories may have changed
+                self.changed("memory")  # the memories may have changed
             else:
                 await asyncio.sleep(3)
 

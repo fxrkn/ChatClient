@@ -948,11 +948,6 @@ class PanelView:
                     line(trait)
         else:
             line(data.title or t("untitled"), "bold")
-        if data.scene:
-            gap()
-            line(t("panel_scene"), "class:accent")
-            for key, value in data.scene.items():
-                line(f"{t('panel_' + key)}: {value}")
         if data.memories:
             gap()
             line(t("panel_memories"), "class:accent")

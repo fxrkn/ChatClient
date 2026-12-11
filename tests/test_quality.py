@@ -34,7 +34,7 @@ def mem(store, monkeypatch):
         if "memory brief" in prompt:
             text = replies.get("brief", '{"about_past": false, "relevant": [], "claims": []}')
         elif "Return ONLY a JSON object" in prompt:
-            text = replies.get("pass", '{"memories": [], "scene": {}}')
+            text = replies.get("pass", '{"memories": []}')
         else:
             text = "ok"
         yield StreamEvent(text=text)
@@ -55,32 +55,18 @@ def mem(store, monkeypatch):
 # ── prompt diet ─────────────────────────────────────────────────────────────
 
 
-async def test_the_scene_is_replaced_not_piled_up(mem):
-    chat, engine, _seen, replies = mem
-    s = chat.require_session()
-    engine.repo.set_scene(s.id, {"location": "the bar", "threads": ["finish the pizza"],
-                                 "activity": "eating pizza"})  # fmt: skip
-    replies["pass"] = json.dumps(
-        {"memories": [], "scene": {"mood": "relaxed", "activity": "walking"}}
-    )
+async def test_no_scene_is_recorded(mem):
+    chat, engine, seen, replies = mem
+    # a model that still sends a scene: it is ignored
+    replies["pass"] = json.dumps({"memories": [], "scene": {"mood": "tense"}})
     await say(chat, "let's go for a walk")
     await engine.run_all()
-    scene = chat.refresh().scene
-    assert "threads" not in scene  # finished: the model left it out, so it is gone
-    assert scene["activity"] == "walking"
-    assert scene["location"] == "the bar"  # a lasting fact the model forgot is kept
-
-
-async def test_the_scene_record_is_not_sent_with_turns(mem):
-    chat, engine, seen, _replies = mem
-    engine.repo.set_scene(
-        chat.require_session().id,
-        {"location": "the bar", "time": "night", "relationship": "old friends",
-         "mood": "tense", "activity": "eating pizza", "threads": ["finish the pizza"]},
-    )  # fmt: skip
+    asked = next(p for p, _ in seen if "Return ONLY a JSON object" in p)
+    assert '"scene"' not in asked and "mood" not in asked
+    assert "scene" not in tasks.PASS_SCHEMA["properties"]
+    assert not hasattr(chat.refresh(), "scene")
     await say(chat, "hi")
-    # the history shows where the scene is; a summary of it every turn steers small models
-    assert seen[-1][0] == "hi"
+    assert seen[-1][0] == "hi"  # the history shows the scene; nothing else is sent
 
 
 # ── structured output ───────────────────────────────────────────────────────

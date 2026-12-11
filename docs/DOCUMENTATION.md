@@ -128,7 +128,6 @@ your message itself goes to the model exactly as you wrote it.
 | `/recall <text>` | test what would be recalled for a message |
 | `/day [yesterday\|12 October…]` | what happened on a day |
 | `/summary` | the story so far |
-| `/scene [clear]` | the current scene: place, time, relationship |
 | `/prompt` | exactly what the model was sent for the last reply: the system prompt, the history, and the background next to your message |
 
 When something changes (you moved, your cat has a new name), the newer fact replaces
