@@ -22,7 +22,6 @@ from chatclient.characters import (
     MATURE_RULES,
     Card,
     Character,
-    apply_macros,
     builtin_cards,
     card_content,
     compile_reminder,
@@ -321,16 +320,16 @@ class ChatService:
     def effective_system_prompt(self) -> str:
         s = self.require_session()
         char = self.character()
-        if char is None:
-            prompt = s.system_prompt or self.config.system_prompt
-        else:
+        mature = self.content_mode() == "mature"
+        if char is not None:
             persona = self.persona()
             # In character chats, /system (or [roleplay].rules) replaces the narration rules.
             rules = s.system_prompt or self.config.roleplay.rules
-            prompt = compile_system_prompt(char.card, persona.card if persona else None, rules)
-        if self.content_mode() == "mature":
-            mature = apply_macros(MATURE_RULES, char.name if char else "AI", self.user_name())
-            prompt = f"{prompt}\n\n{mature}" if prompt.strip() else mature
+            card = persona.card if persona else None
+            return compile_system_prompt(char.card, card, rules, mature=mature)
+        prompt = s.system_prompt or self.config.system_prompt
+        if mature:
+            prompt = f"{prompt.strip()}\n\n{MATURE_RULES}" if prompt.strip() else MATURE_RULES
         return prompt
 
     def set_private(self, private: bool) -> None:
@@ -633,7 +632,7 @@ class ChatService:
         when = to_local(from_iso(before.created_at), self.store.tz)
         return (
             f"The previous message in this conversation was {_duration(gap)} ago "
-            f"({when:%A %d %B, %H:%M}); the scene may have moved on since."
+            f"({when:%A %d %B, %H:%M})."
         )
 
     def _likely_visible(self, branch: list[Message], budget: int, system: str) -> set[int]:

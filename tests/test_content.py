@@ -26,11 +26,11 @@ async def say(chat, text):
 
 def test_mature_rules_are_added_only_when_chosen(chat):
     assert chat.content_mode() == "standard"
-    assert "Content setting: mature" not in chat.effective_system_prompt()
+    assert "Content: mature" not in chat.effective_system_prompt()
     chat.set_content_mode("mature")
     prompt = chat.effective_system_prompt()
-    assert "Content setting: mature" in prompt and "{{user}}" not in prompt
-    assert "Every character in sexual content is an adult" in prompt
+    assert "Content: mature" in prompt and "{{" not in prompt
+    assert "adults only" in prompt
 
 
 def test_mature_applies_to_character_chats_too(chat):
@@ -38,7 +38,9 @@ def test_mature_applies_to_character_chats_too(chat):
     chat.new_session(model="echo:echo", character_id=char.id)
     chat.set_content_mode("mature")
     prompt = chat.effective_system_prompt()
-    assert prompt.startswith("You are Alpha") and "Content setting: mature" in prompt
+    assert prompt.startswith("You are Alpha") and "Content: mature" in prompt
+    # one line in the rules, before the card: a permission, not a block of directions
+    assert prompt.index("Content: mature") < prompt.index("# Alpha")
 
 
 def test_config_default_and_bad_mode(config, store):
@@ -145,7 +147,7 @@ def test_mature_adds_nothing_next_to_the_message(chat):
     char = chat.store.add_character("ai", ALPHA)
     chat.new_session(model="echo:echo", character_id=char.id)
     chat.set_content_mode("mature")
-    assert "Content setting: mature" in chat.effective_system_prompt()  # stated once, there
+    assert "Content: mature" in chat.effective_system_prompt()  # stated once, there
     assert "ature" not in chat.reminder(parse_model_ref("echo:echo"))
 
 

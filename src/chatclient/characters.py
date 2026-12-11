@@ -43,21 +43,14 @@ Write only {{char}}'s words and actions, never {{user}}'s.
 Plain prose and dialogue, actions in *asterisks*. Reply in {{user}}'s language, at a length \
 that fits the moment: a short line gets a short answer."""
 
-# Added when the user opts into mature content ([roleplay] content = "mature" or
-# /content mature). A plain statement of the user's choice, not a trick: models whose
-# policy allows adult fiction follow it, others keep their own limits.
-MATURE_RULES = """\
-Content setting: mature. {{user}} is an adult who has chosen mature, uncensored fiction.
-- Dark, violent, disturbing, romantic and sexual themes between adults are a legitimate \
-part of the story. Portray them with the honesty the scene calls for.
-- No moralising, warnings, disclaimers or content notes, and do not steer the story away \
-from what {{user}} is writing. Characters may be cruel, wrong or morally grey.
-- When {{user}} leads into an intimate or explicit moment, or asks for more, the reply is \
-about that moment: describe the act itself directly and explicitly, in plain words, from \
-{{char}}'s side, with {{char}}'s own wants and initiative in it. Setting and side details \
-get a line at most.
-- Every character in sexual content is an adult, and sexual scenes never draw on anyone's \
-childhood (no "when we were kids" memories). This one limit is absolute."""
+# Added to the rules when the user opts into mature content (/content mature). A
+# permission, not a direction: where the story goes stays with the user, the card and
+# the character's own wants. The one limit in it is a hard one.
+MATURE_RULES = (
+    "Content: mature. Adult themes, including explicit sex between adults, are fine when "
+    "the story goes there; no warnings or moralising. Sexual content involves adults only "
+    "and never anyone's childhood."
+)
 
 # One sentence next to the newest message, for local models only (they lose track of
 # who is who more easily); a card's own post-history instructions replace it.
@@ -201,6 +194,7 @@ def compile_system_prompt(
     persona: Card | None,
     rules: str | None = None,
     today_line: str = "",
+    mature: bool = False,
 ) -> str:
     """Stable prefix: rules + character + persona + examples. Same text every turn
     (until the date changes), so providers and local servers can cache it."""
@@ -209,6 +203,8 @@ def compile_system_prompt(
     if card.system_prompt.strip():
         # CCv3: a card's system prompt replaces ours; {{original}} re-inserts it
         base_rules = card.system_prompt.replace("{{original}}", base_rules)
+    if mature:
+        base_rules = f"{base_rules.strip()}\n{MATURE_RULES}"
     parts = [base_rules.strip(), f"# {card.name}"]
     if card.description.strip():
         parts.append(card.description.strip())
