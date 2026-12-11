@@ -51,7 +51,7 @@ class Memory:
     source_message_id: int | None = None
     created_at: str = ""
     use_count: int = 0
-    # structured fact (for contradiction checks): subject / attribute = value
+    # structured fact (a newer value replaces an older one): subject / attribute = value
     subject: str | None = None
     attribute: str | None = None
     value: str | None = None
@@ -62,14 +62,6 @@ class Memory:
     @property
     def outdated(self) -> bool:
         return self.superseded_by is not None
-
-
-@dataclass
-class Conflict:
-    id: int
-    session_id: int
-    old: Memory
-    new: Memory
 
 
 @dataclass
@@ -329,7 +321,7 @@ class MemoryRepo:
             cur = self.conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
         return cur.rowcount > 0
 
-    # ── contradictions ──────────────────────────────────────────────────────
+    # ── facts with one value at a time ──────────────────────────────────────
 
     def fact_keys(self, scope: Scope, limit: int = 40) -> list[tuple[str, str]]:
         """(key, current value) of known facts, shown to the model so it reuses keys."""
@@ -344,7 +336,7 @@ class MemoryRepo:
     def conflicting(self, scope: Scope, memory: Memory) -> Memory | None:
         """An earlier, still-valid memory with the same fact key and a different value.
         Events and insights describe moments, not one-value facts: two of them can't
-        contradict each other (the model labels which is which)."""
+        replace each other (the model labels which is which)."""
         slot = memory.slot
         if slot is None or memory.kind in MOMENTS:
             return None
@@ -362,29 +354,6 @@ class MemoryRepo:
 
     def supersede(self, old_id: int, new_id: int) -> None:
         self.conn.execute("UPDATE memories SET superseded_by = ? WHERE id = ?", (new_id, old_id))
-
-    def add_conflict(self, session_id: int, old_id: int, new_id: int) -> None:
-        self.conn.execute(
-            "INSERT INTO conflicts(session_id, old_memory_id, new_memory_id, created_at) "
-            "VALUES (?, ?, ?, ?)",
-            (session_id, old_id, new_id, to_iso(utcnow())),
-        )
-
-    def conflicts(self, session_id: int, status: str | None = "new") -> list[Conflict]:
-        sql = "SELECT * FROM conflicts WHERE session_id = ?"
-        args: tuple[Any, ...] = (session_id,)
-        if status:
-            sql += " AND status = ?"
-            args += (status,)
-        out = []
-        for r in self.conn.execute(sql + " ORDER BY id", args).fetchall():
-            old, new = self.get_memory(r["old_memory_id"]), self.get_memory(r["new_memory_id"])
-            if old and new:
-                out.append(Conflict(r["id"], r["session_id"], old, new))
-        return out
-
-    def set_conflict_status(self, conflict_id: int, status: str) -> None:
-        self.conn.execute("UPDATE conflicts SET status = ? WHERE id = ?", (status, conflict_id))
 
     # ── vectors ─────────────────────────────────────────────────────────────
 

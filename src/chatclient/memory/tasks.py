@@ -102,30 +102,6 @@ PASS_SCHEMA: dict[str, Any] = {
     "required": ["memories", "scene"],
 }  # fmt: skip
 
-CONTRADICTION_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {"contradict": {"type": "boolean"}},
-    "required": ["contradict"],
-}
-
-
-def contradiction_prompt(old: str, new: str) -> list[ChatMessage]:
-    task = (
-        "Two notes from the memory of an ongoing story:\n"
-        f'A (earlier): "{old}"\nB (later): "{new}"\n\n'
-        "Do they contradict each other, so that both cannot be true? Two descriptions of "
-        "the same moment, or a detail added later, are NOT a contradiction; a fact that "
-        'changed or was stated differently is (e.g. "lives in Ankara" vs "lives in Izmir").\n'
-        'Return ONLY JSON: {"contradict": true or false}'
-    )
-    return [ChatMessage("system", SYSTEM), ChatMessage("user", task)]
-
-
-def parse_contradiction(text: str) -> bool | None:
-    data = parse_json(text)
-    value = data.get("contradict") if data else None
-    return value if isinstance(value, bool) else None
-
 
 class MemoryItem(BaseModel):
     content: str

@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-MEMORY_SUBCOMMANDS = ("list", "add", "pin", "unpin", "delete", "conflicts", "status", "run")
+MEMORY_SUBCOMMANDS = ("list", "add", "pin", "unpin", "delete", "status", "run")
 WORKER_IDLE_SECONDS = 1.5
 
 
@@ -101,8 +101,6 @@ class MemoryCommands:
                 self.info(self.t("memory_deleted", id=rest))
             case "status":
                 self.memory_status()
-            case "conflicts" | "conflict":
-                self.show_conflicts()
             case "run":
                 self.info(self.t("memory_running"))
                 n = await engine.run_all()
@@ -132,19 +130,6 @@ class MemoryCommands:
             table.add_row(str(m.id), Text(m.day or "", style=self.style("dim")), mark, body)
         self.console.print(table)
         self.info(self.t("memory_hint"))
-
-    def show_conflicts(self: Repl) -> None:
-        conflicts = self.engine().repo.conflicts(self.chat.require_session().id, status=None)
-        if not conflicts:
-            self.info(self.t("conflicts_none"))
-            return
-        for c in conflicts:
-            self.console.print(
-                f"  {c.old.day or ''}  {c.old.content}", style=self.style("dim"), markup=False
-            )
-            self.console.print(
-                f"  → {c.new.day or ''}  {c.new.content}", style=self.style("warn"), markup=False
-            )
 
     def memory_status(self: Repl) -> None:
         engine = self.engine()

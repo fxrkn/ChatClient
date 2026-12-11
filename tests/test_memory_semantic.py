@@ -1,4 +1,4 @@
-"""Semantic candidates, raw-message quotes, contradictions by fact key, reflection."""
+"""Semantic candidates, raw-message quotes, facts replaced by key, no insights."""
 
 import json
 import re
@@ -48,10 +48,6 @@ def scripted_model(script, calls):
         calls.append("\n".join(m.content for m in messages))
         if "memory brief" in prompt:
             text = '{"about_past": false}'
-        elif "Do they contradict each other" in prompt:
-            # a stand-in judge: different cities clash, two tellings of a moment don't
-            same_moment = "bitter" in prompt and "first time" in prompt
-            text = json.dumps({"contradict": not same_moment})
         elif "Return ONLY a JSON object" in prompt:
             text = json.dumps(script.pop(0) if script else {"memories": []}, ensure_ascii=False)
         else:
@@ -176,8 +172,7 @@ async def test_a_user_contradiction_is_recorded(setup):
     scope = engine.scope(chat.require_session())
     mems = {m.value: m for m in engine.repo.list_memories(scope)}
     assert mems["Pamuk"].outdated and not mems["Boncuk"].outdated  # newest wins, old kept
-
-    assert len(engine.repo.conflicts(chat.require_session().id, None)) == 1  # /memory conflicts
+    assert not any("Do they contradict each other" in c for c in calls)  # no model call
     await say(chat, "Neyse, ne yapalım bugün?")
     assert "said earlier" not in calls[-1]  # recorded, not pushed into the turn
 
@@ -204,10 +199,11 @@ async def test_two_tellings_of_a_moment_are_not_a_contradiction(setup):
     for text in ("a", "b", "c"):
         await say(chat, text)
         await engine.run_all()
-    assert engine.repo.conflicts(chat.require_session().id, None) == []  # judged compatible
+    scope = engine.scope(chat.require_session())
+    assert not any(m.outdated for m in engine.repo.list_memories(scope))  # nothing replaced
 
 
-async def test_a_character_contradiction_is_recorded_not_sent(setup):
+async def test_the_characters_word_never_replaces_the_users(setup):
     chat, engine, script, calls = setup
     char_says = {"memories": [{"content": "Ada, kedinin adının Tekir olduğunu söyledi.",
                  "said_by": "Ada", "fact": {"key": "Ali.cat.name", "value": "Tekir"}}]}  # fmt: skip
@@ -216,9 +212,11 @@ async def test_a_character_contradiction_is_recorded_not_sent(setup):
     await engine.run_all()
     await say(chat, "Kedim nasıl sence?")
     await engine.run_all()
-    await say(chat, "Hmm.")
-    assert engine.repo.conflicts(chat.require_session().id, None)
-    assert "later said" not in calls[-1] and "correct it" not in calls[-1]
+    scope = engine.scope(chat.require_session())
+    mems = {m.value: m for m in engine.repo.list_memories(scope)}
+    assert not mems["Pamuk"].outdated and mems["Tekir"].outdated  # Ali's own word stays
+    await say(chat, "Kedimin adı ne?")
+    assert "Tekir" not in calls[-1] and "later said" not in calls[-1]
 
 
 async def test_same_value_is_a_duplicate_not_a_conflict(setup):
@@ -228,7 +226,6 @@ async def test_same_value_is_a_duplicate_not_a_conflict(setup):
     await engine.run_all()
     await say(chat, "Pamuk uyuyor.")
     await engine.run_all()
-    assert engine.repo.conflicts(chat.session.id, status=None) == []
     assert engine.repo.count_memories(engine.scope(chat.require_session())) == 1
 
 
@@ -257,7 +254,7 @@ async def test_no_insights_are_made_and_old_ones_are_not_recalled(setup):
 # ── /memory status shows the semantic state ──────────────────────────────────
 
 
-async def test_status_and_conflict_commands(setup, tmp_path, capsys):
+async def test_status_and_an_outdated_fact_in_the_list(setup, tmp_path, capsys):
     from prompt_toolkit.application import create_app_session
     from prompt_toolkit.input import create_pipe_input
     from prompt_toolkit.output import DummyOutput
@@ -276,11 +273,11 @@ async def test_status_and_conflict_commands(setup, tmp_path, capsys):
     paths.ensure()
     repl = Repl(chat, Translator("en"), paths)
     with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
-        inp.send_text("/memory status\r/memory conflicts\r/memory\r/quit\r")
+        inp.send_text("/memory status\r/memory\r/quit\r")
         await repl.run([])
     out = re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out)
     assert "Meaning-based recall: ready fake:concepts" in out
-    assert "Ali'nin kedisinin adı Pamuk." in out and "→" in out
+    assert "Ali'nin kedisinin adı Pamuk." in out and "Boncuk" in out
     assert "outdated" in out
 
 

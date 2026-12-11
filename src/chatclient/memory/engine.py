@@ -2,7 +2,8 @@
 
 Background pipeline (after replies, paused while a reply streams):
   0. index        every message/memory/summary → a vector            (local, no LLM)
-  1. memory_pass  facts with stable keys, events, scene; conflicts      (utility LLM)
+  1. memory_pass  facts with stable keys (a newer value replaces), events, scene
+                                                                         (utility LLM)
   2. segment/day/synopsis summaries                                     (utility LLM)
 
 Memory records what happened and what is true; it draws no conclusions of its own.
@@ -400,11 +401,14 @@ class MemoryEngine:
                 attribute=item.attribute, value=item.value, said_by=said_by, key=item.key,
             )  # fmt: skip
             old = self.repo.conflicting(scope, memory)
-            if old is not None and await self._contradicts(ref, old.content, memory.content):
-                # Same fact key, different value: the newer statement wins, the older one
-                # is kept as history, and the character will bring it up.
-                self.repo.supersede(old.id, memory.id)
-                self.repo.add_conflict(session.id, old.id, memory.id)
+            if old is not None:
+                # Same fact key, different value: the newer one wins and the older one
+                # stays in /memory as outdated. Except that the character's word never
+                # replaces the user's own (a made-up "your cat is called Tekir").
+                if memory.said_by == "char" and old.said_by == "user":
+                    self.repo.supersede(memory.id, old.id)
+                else:
+                    self.repo.supersede(old.id, memory.id)
         if result.scene:
             # The model describes the scene as it is now; what it leaves out has ended
             # (a finished activity, a closed thread). Only the lasting facts are kept
@@ -415,20 +419,6 @@ class MemoryEngine:
                     new[k] = session.scene[k]
             self.repo.set_scene(session.id, new)
         self.store.kv_set(cursor_key, str(last.id))
-
-    async def _contradicts(self, ref: ModelRef, old: str, new: str) -> bool:
-        """Same fact key, different wording: ask the model whether they really clash.
-        A false alarm makes the character say "but you told me…" for nothing, so when
-        the model can't tell, it is not treated as a contradiction."""
-        try:
-            raw = await self._complete(
-                ref, tasks.contradiction_prompt(old, new), max_tokens=20,
-                schema=tasks.CONTRADICTION_SCHEMA,
-            )  # fmt: skip
-        except ProviderError as e:
-            log.info("contradiction check unavailable: %s", e)
-            return False
-        return tasks.parse_contradiction(raw) is True
 
     @staticmethod
     def _speaker(raw: str | None, char: str, user: str) -> str | None:

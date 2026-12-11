@@ -123,7 +123,6 @@ your message itself goes to the model exactly as you wrote it.
 | `/memory <text>` | search it |
 | `/memory add <text>` | add something by hand |
 | `/memory pin\|unpin\|delete <#>` | keep something always in mind / forget it |
-| `/memory conflicts` | contradictions found so far |
 | `/memory status` | counts, background work, recent errors |
 | `/memory run` | do waiting memory work now |
 | `/recall <text>` | test what would be recalled for a message |
@@ -131,6 +130,10 @@ your message itself goes to the model exactly as you wrote it.
 | `/summary` | the story so far |
 | `/scene [clear]` | the current scene: place, time, relationship |
 | `/prompt` | exactly what the model was sent for the last reply: the system prompt, the history, and the background next to your message |
+
+When something changes (you moved, your cat has a new name), the newer fact replaces
+the older one, which stays in `/memory` marked as outdated. What the character says
+never replaces what you said about yourself.
 
 After a long break the character is told once how much time has passed.
 

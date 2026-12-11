@@ -241,6 +241,12 @@ def _m006_files(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE sessions ADD COLUMN log_size INTEGER NOT NULL DEFAULT 0")
 
 
+def _m007_no_conflicts(conn: sqlite3.Connection) -> None:
+    """Contradictions are no longer listed: a newer value simply replaces the older one
+    (which stays visible in /memory as outdated)."""
+    conn.execute("DROP TABLE IF EXISTS conflicts")
+
+
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m001_init,
     _m002_characters,
@@ -248,6 +254,7 @@ MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m004_semantic,
     _m005_private,
     _m006_files,
+    _m007_no_conflicts,
 ]
 
 
@@ -675,7 +682,7 @@ class Store:
                 "(SELECT id FROM memories WHERE session_id = ?)",
                 (session_id,),
             )
-            for table in ("embeddings", "conflicts", "jobs", "memories", "summaries", "entities"):
+            for table in ("embeddings", "jobs", "memories", "summaries", "entities"):
                 self.conn.execute(f"DELETE FROM {table} WHERE session_id = ?", (session_id,))
             self.conn.execute(
                 "DELETE FROM kv WHERE key IN (?, ?)",

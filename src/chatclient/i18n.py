@@ -740,7 +740,6 @@ STRINGS: dict[str, dict[str, str]] = {
         "tr": "Hazır. Bir mesaj yazın ya da neler yapabileceğinizi görmek için Ctrl+P'ye basın.",
     },
     "recalled_n": {"en": "remembered {n}", "tr": "{n} anı"},
-    "conflicts_none": {"en": "No contradictions found.", "tr": "Çelişki bulunmadı."},
     "memory_outdated": {"en": "outdated", "tr": "eskidi"},
     "semantic_status": {
         "en": "Meaning-based recall: {state} {detail}",
