@@ -6,13 +6,13 @@ from chatclient.characters import (
     Card,
     apply_macros,
     builtin_cards,
-    compile_reminder,
+    compile_card_note,
     compile_system_prompt,
     format_examples,
 )
 from chatclient.core.chat import ChatError, TurnResult
 from chatclient.core.context import build_context
-from chatclient.providers.base import ChatMessage, GenParams
+from chatclient.providers.base import ChatMessage
 from chatclient.providers.echo import EchoProvider
 
 
@@ -92,14 +92,11 @@ def test_card_system_prompt_replaces_rules_with_original_placeholder():
     assert text.startswith("Custom intro.\nRULES for X")
 
 
-def test_reminder_names_without_repeating_traits_or_post_history():
+def test_card_note_is_the_cards_own_post_history_text_only():
     card = Card(name="Alpha", personality="Gentle giant, slow to speak.")
-    r = compile_reminder(card, Card(name="Mira"), default=True)
-    assert r == "Reply as Alpha only; Mira writes their own part."
-    assert "Gentle giant" not in r  # traits repeated every turn get parroted back
-    assert compile_reminder(card, None, default=False) == ""
+    assert compile_card_note(card, Card(name="Mira")) == ""
     card.post_history_instructions = "Keep {{char}} gruff with {{user}}."
-    assert compile_reminder(card, None, default=False) == "Keep Alpha gruff with User."
+    assert compile_card_note(card, None) == "Keep Alpha gruff with User."
 
 
 def test_format_examples_splits_blocks():
@@ -199,7 +196,7 @@ async def test_persona_changes_names_and_stop(chat):
 
 def test_plain_session_unchanged(chat):
     assert chat.character() is None
-    assert chat.reminder(chat.model_ref()) == ""
+    assert chat.card_note() == ""
     assert chat.gen_params().stop is None
     assert chat.effective_system_prompt() == chat.config.system_prompt
 
@@ -209,13 +206,3 @@ def test_user_stop_setting_wins(chat):
     chat.new_session(model="echo:echo", character_id=alpha.id)
     chat.set_param("stop", "###")
     assert chat.gen_params().stop == ["###"]
-
-
-def test_reminder_can_be_disabled(chat):
-    alpha = _alpha(chat)
-    chat.new_session(model="echo:echo", character_id=alpha.id)
-    chat.config.roleplay.reminder = "on"
-    assert chat.reminder(chat.model_ref())
-    chat.config.roleplay.reminder = "off"
-    assert chat.reminder(chat.model_ref()) == ""
-    assert isinstance(chat.gen_params(), GenParams)

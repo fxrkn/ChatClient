@@ -6,13 +6,13 @@ from datetime import timedelta
 
 import pytest
 
-from chatclient.characters import DEFAULT_REMINDER, Card
+from chatclient.characters import Card
 from chatclient.config import Config, MemoryConfig, ProviderConfig
 from chatclient.core.chat import ChatService, TurnResult
 from chatclient.memory.engine import MemoryEngine
 from chatclient.providers.base import StreamEvent
 from chatclient.providers.echo import EchoProvider
-from chatclient.providers.registry import ProviderRegistry, parse_model_ref
+from chatclient.providers.registry import ProviderRegistry
 from chatclient.timeutil import to_iso, utcnow
 
 BACKGROUND = "[Background, not part of Ali's message:"
@@ -90,21 +90,9 @@ async def test_no_instructions_in_the_background_on_a_cloud_model(env):
     assert calls[-1][-1].content == "hello"
 
 
-def test_the_reminder_is_on_for_local_models_only(env):
+def test_nothing_is_added_next_to_the_message_without_a_card_note(env):
     chat, _engine, _calls = env
-    for spec, local in (("ollama:x", True), ("lan:x", True), ("cloud:x", False), ("echo:echo", False)):  # fmt: skip
-        ref = parse_model_ref(spec)
-        assert chat.is_local(ref) is local
-        assert (chat.reminder(ref) != "") is local
-    assert (
-        chat.reminder(parse_model_ref("ollama:x"))
-        == "Reply as Mira only; Ali writes their own part."
-    )
-    chat.config.roleplay.reminder = "on"
-    assert chat.reminder(parse_model_ref("cloud:x"))
-    chat.config.roleplay.reminder = "off"
-    assert chat.reminder(parse_model_ref("ollama:x")) == ""
-    assert DEFAULT_REMINDER.startswith("Reply as {{char}}")
+    assert chat.card_note() == ""  # no line of the app's own, on any model
 
 
 def test_the_cards_own_note_is_used_on_every_model(env):
@@ -112,7 +100,7 @@ def test_the_cards_own_note_is_used_on_every_model(env):
     char = chat.character()
     char.card.post_history_instructions = "{{char}} speaks in short sentences."
     chat.store.update_character(char.id, char.card)
-    assert chat.reminder(parse_model_ref("cloud:x")) == "Mira speaks in short sentences."
+    assert chat.card_note() == "Mira speaks in short sentences."
 
 
 async def test_a_long_break_is_told_as_a_fact(env):

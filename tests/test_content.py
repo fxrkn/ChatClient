@@ -142,13 +142,11 @@ async def test_a_soft_refusal_is_just_a_reply(chat, monkeypatch):
 
 
 def test_mature_adds_nothing_next_to_the_message(chat):
-    from chatclient.providers.registry import parse_model_ref
-
     char = chat.store.add_character("ai", ALPHA)
     chat.new_session(model="echo:echo", character_id=char.id)
     chat.set_content_mode("mature")
     assert "Content: mature" in chat.effective_system_prompt()  # stated once, there
-    assert "ature" not in chat.reminder(parse_model_ref("echo:echo"))
+    assert chat.card_note() == ""
 
 
 def test_a_character_keeps_its_own_content_setting(chat):
@@ -168,12 +166,8 @@ def test_a_character_keeps_its_own_content_setting(chat):
     assert chat.content_mode() == "standard"  # the default did not change
 
 
-def test_who_leads_is_written_into_the_card():
+def test_the_wizard_writes_no_behaviour_lines_into_the_card():
     from chatclient.char_builder import WizardAnswers, build_card
 
-    lead = build_card(WizardAnswers(name="Kai", initiative="lead"), "en")
-    assert "Takes the initiative" in lead.personality  # visible and editable, no hidden flag
-    follow = build_card(WizardAnswers(name="Kai", initiative="follow"), "tr")
-    assert "{{user}}'ın yönlendirmesine bırakır" in follow.personality
-    balanced = build_card(WizardAnswers(name="Kai"), "en")
-    assert "initiative" not in balanced.personality.lower()
+    card = build_card(WizardAnswers(name="Kai", concept="runs a bar"), "en")
+    assert "initiative" not in card.personality.lower() and "steer" not in card.personality

@@ -37,18 +37,6 @@ OPTIONS: dict[str, dict[str, list[Option]]] = {
         "tr": _opts([("Standart", "standard"), ("Yetişkin (18+)", "mature")]),
         "en": _opts([("Standard", "standard"), ("Mature (18+)", "mature")]),
     },
-    "initiative": {
-        "tr": _opts(
-            [
-                ("Sen yönlendir", "follow"),
-                ("Dengeli", "balanced"),
-                ("Karakter yönlendirsin", "lead"),
-            ]
-        ),
-        "en": _opts(
-            [("You lead", "follow"), ("Balanced", "balanced"), ("The character leads", "lead")]
-        ),
-    },
     "gender": {
         "tr": _opts([("Erkek", "erkek"), ("Kadın", "kadın"), ("Non-binary", "non-binary")]),
         "en": _opts([("Man", "man"), ("Woman", "woman"), ("Non-binary", "non-binary person")]),
@@ -235,18 +223,6 @@ OPTIONS: dict[str, dict[str, list[Option]]] = {
     },
 }
 
-# The "who leads" answer, as a line of the card's personality ("balanced" adds nothing).
-LEAD_LINES = {
-    "tr": {
-        "follow": "Hikâyeyi {{user}}'ın yönlendirmesine bırakır; onun getirdiğine eşlik eder.",
-        "lead": "Girişkendir: hikâyeyi kendisi ilerletir, fikir ve olay getirir.",
-    },
-    "en": {
-        "follow": "Lets {{user}} steer the story and goes along with what they bring.",
-        "lead": "Takes the initiative: moves the story on, brings ideas and events.",
-    },
-}
-
 
 def options(key: str, lang: str) -> list[Option]:
     return OPTIONS[key].get(lang) or OPTIONS[key]["en"]
@@ -301,7 +277,6 @@ class WizardAnswers:
     backstory: str = ""
     relationship: list[str] | None = None
     history: str = ""  # what has happened between them so far
-    initiative: str = "balanced"  # who drives the story: follow | balanced | lead
     genre: list[str] | None = None
     place: str = ""
     themes: list[str] | None = None
@@ -375,10 +350,6 @@ def build_card(a: WizardAnswers, lang: str) -> Card:
         pers.append(
             ("Sevdikleri / sevmedikleri: " if tr else "Likes and dislikes: ") + _sentence(a.likes)
         )
-    # Who drives the story is part of who the character is: plain text in the card, so
-    # the user sees it and can edit it like everything else.
-    if lead := LEAD_LINES["tr" if tr else "en"].get(a.initiative, ""):
-        pers.append(lead)
     scen = []
     if a.relationship:
         rel = _join(a.relationship, lang)

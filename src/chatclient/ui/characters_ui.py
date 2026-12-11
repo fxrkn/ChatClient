@@ -244,8 +244,6 @@ class CharacterCommands:
             # the two of you, and the story
             a.relationship = await self.ask_choice(t("q_relationship"), "relationship")
             a.history = await self.ask(t("q_history", name=name))
-            lead = await self.ask_choice(t("q_initiative", name=name), "initiative")
-            a.initiative = lead[0] if lead else "balanced"
             a.genre = await self.ask_choice(t("q_genre"), "genre")
             a.place = await self.ask(t("q_place"))
             if a.content == "mature":

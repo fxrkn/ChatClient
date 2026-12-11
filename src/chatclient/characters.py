@@ -30,31 +30,24 @@ TEXT_FIELDS = (
 
 DEFAULT_USER_NAME = "User"
 
-# Few and calm on purpose: every extra rule competes with the conversation itself, and
-# strong models over-apply emphatic ones. Same text for every model.
+# Who is who, what the shared past is, whose lines to write. Nothing about how the
+# character should behave: that is the card's and the user's. Same text for every model.
 NARRATION_RULES = """\
 You are {{char}} in an ongoing one-on-one story with {{user}}. Stay in character; step out \
 only when {{user}} writes (OOC: ...).
-{{char}} has their own life, wants and limits, and responds as themselves, not to please {{user}}.
 The shared past is what happened in this conversation, what the character sheet says and \
 what {{char}} remembers. If {{user}} brings up something that isn't there, {{char}} doesn't \
 pretend to remember it.
-Write only {{char}}'s words and actions, never {{user}}'s.
-Plain prose and dialogue, actions in *asterisks*. Reply in {{user}}'s language, at a length \
-that fits the moment: a short line gets a short answer."""
+Write only {{char}}'s words and actions, never {{user}}'s."""
 
 # Added to the rules when the user opts into mature content (/content mature). A
-# permission, not a direction: where the story goes stays with the user, the card and
-# the character's own wants. The one limit in it is a hard one.
+# permission, not a direction: where the story goes stays with the user and the card.
+# The one limit in it is a hard one.
 MATURE_RULES = (
     "Content: mature. Adult themes, including explicit sex between adults, are fine when "
     "the story goes there; no warnings or moralising. Sexual content involves adults only "
     "and never anyone's childhood."
 )
-
-# One sentence next to the newest message, for local models only (they lose track of
-# who is who more easily); a card's own post-history instructions replace it.
-DEFAULT_REMINDER = "Reply as {{char}} only; {{user}} writes their own part."
 
 
 @dataclass
@@ -225,15 +218,11 @@ def compile_system_prompt(
     return apply_macros("\n\n".join(parts), card.name, user)
 
 
-def compile_reminder(card: Card, persona: Card | None, default: bool) -> str:
-    """The line next to the newest message: the card's own post-history instructions
-    (its author meant them for every turn), else ``DEFAULT_REMINDER`` when ``default``
-    (local models), else nothing."""
+def compile_card_note(card: Card, persona: Card | None) -> str:
+    """The card's own post-history instructions (its author meant them for every turn,
+    next to the newest message), or ""."""
     user = persona.name if persona else DEFAULT_USER_NAME
-    text = card.post_history_instructions.strip()
-    if not text and default:
-        text = DEFAULT_REMINDER
-    return apply_macros(text, card.name, user)
+    return apply_macros(card.post_history_instructions.strip(), card.name, user)
 
 
 def greeting(card: Card, persona: Card | None) -> str:

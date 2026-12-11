@@ -440,10 +440,6 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "What has happened between you and {name} so far? (optional)",
         "tr": "Sizinle {name} arasında şimdiye kadar neler oldu? (isteğe bağlı)",
     },
-    "q_initiative": {
-        "en": "Who leads the story with {name}?",
-        "tr": "{name} ile hikâyeyi kim yönlendirsin?",
-    },
     "q_themes": {
         "en": "Which themes should the story explore?",
         "tr": "Hikâye hangi temaları işlesin?",

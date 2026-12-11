@@ -15,7 +15,6 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
 
 from chatclient.characters import (
     DEFAULT_USER_NAME,
@@ -24,7 +23,7 @@ from chatclient.characters import (
     Character,
     builtin_cards,
     card_content,
-    compile_reminder,
+    compile_card_note,
     compile_system_prompt,
     greeting,
     set_card_content,
@@ -67,7 +66,6 @@ CONTINUE_NOTE = (
 # Stop reasons providers use when they block or decline a reply (lower-cased).
 REFUSAL_STOPS = {"refusal", "content_filter", "safety", "prohibited_content", "blocklist", "spii"}
 
-LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
 
 # name → parser for /set
 PARAM_TYPES: dict[str, type] = {
@@ -348,26 +346,13 @@ class ChatService:
                 self.store.library.write_memory(self.store, char)  # drop it from the file too
         self.refresh()
 
-    def reminder(self, ref: ModelRef | None) -> str:
-        """The one line next to the newest message (the card's own note, else a short
-        default for local models, which drift more), or ""."""
+    def card_note(self) -> str:
+        """The card's own post-history instructions, next to the newest message, or ""."""
         char = self.character()
-        mode = self.config.roleplay.reminder
-        if char is None or mode == "off":
+        if char is None:
             return ""
         persona = self.persona()
-        default = mode == "on" or (ref is not None and self.is_local(ref))
-        return compile_reminder(char.card, persona.card if persona else None, default)
-
-    def is_local(self, ref: ModelRef) -> bool:
-        """A model running on this machine: Ollama, or a server on localhost."""
-        pc = self.registry.configs.get(ref.provider)
-        if pc is None:
-            return False
-        if pc.type == "ollama":
-            return True
-        host = urlparse(pc.base_url or "").hostname or ""
-        return host in LOCAL_HOSTS
+        return compile_card_note(char.card, persona.card if persona else None)
 
     def set_system_prompt(self, text: str | None) -> None:
         self.store.update_session(self.require_session().id, system_prompt=text or None)
@@ -603,7 +588,7 @@ class ChatService:
     ) -> BuiltContext:
         """The request for a reply to ``last``. Only when ``last``
         is the user's new message does anything go next to it: what memory found, a
-        break in time, the reminder line."""
+        break in time, the user's note, the card's own note."""
         budget = self.context_budget(ref, params)
         today = local_day(utcnow(), self.store.tz, self.store.day_boundary)
         system = self.effective_system_prompt()
@@ -627,7 +612,7 @@ class ChatService:
                 background.append(gap)
             if note := self.note():
                 background.append(f"{self.user_name()}'s note: {note}")
-            if line := self.reminder(ref):
+            if line := self.card_note():
                 background.append(line)
         return build_context(
             system,

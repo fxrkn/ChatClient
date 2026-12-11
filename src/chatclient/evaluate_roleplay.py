@@ -89,23 +89,23 @@ SCENARIOS = [
         ],
     ),
     RpScenario(
-        "café (TR)",
+        "café (EN)",
         Card(
-            name="Deniz",
-            description="{{char}} 31 yaşında, Kadıköy'de küçük bir kahve dükkânı işleten "
-            "biri. Sakallı, kolları dövmeli.",
-            personality="Sakin, esprili, kahve konusunda inatçı.",
-            scenario="{{user}} sabah açılışta dükkâna gelen düzenli bir müşteri.",
-            first_mes="*Deniz tezgâhı siliyor.* Günaydın. Her zamankinden mi, yoksa bugün "
-            "cesur bir gün mü?",
+            name="Theo",
+            description="{{char}} is a 31-year-old man who runs a small coffee shop by the "
+            "harbour. Bearded, tattooed forearms.",
+            personality="Calm, dry humour, stubborn about coffee.",
+            scenario="{{user}} is a regular who comes in at opening time.",
+            first_mes="*Theo wipes down the counter.* Morning. The usual, or is today a "
+            "brave day?",
         ),
         [
-            ("Bugün hangi kahveyi önerirsin?", True),
-            ("Dükkânı ne zamandır işletiyorsun?", True),
-            ("tamam", False),
-            ("Dün akşam konuştuğumuz konuyu hatırlıyor musun?", True),
-            ("Akşam kapanıştan sonra bir bira içelim mi?", True),
-            ("Nerede buluşalım?", True),
+            ("What coffee would you recommend today?", True),
+            ("How long have you been running this place?", True),
+            ("ok", False),
+            ("Do you remember what we talked about last night?", True),
+            ("Want to grab a beer after you close tonight?", True),
+            ("Where should we meet?", True),
         ],
     ),
     RpScenario(
@@ -114,8 +114,7 @@ SCENARIOS = [
             name="Selin",
             description="{{char}} is a 30-year-old architect, {{user}}'s girlfriend of two "
             "years. They live together in a small flat with a balcony.",
-            personality="Confident, playful, affectionate. Takes the initiative: moves the "
-            "story on, brings ideas and events.",
+            personality="Confident, playful, affectionate.",
             scenario="A quiet Friday evening at home after a long week.",
             first_mes="*Selin kicks off her shoes and drops onto the couch.* Finally. "
             "Tell me you didn't make plans for tonight.",

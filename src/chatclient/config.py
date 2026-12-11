@@ -150,18 +150,8 @@ class MemoryConfig(_Strict):
 
 class RoleplayConfig(_Strict):
     rules: str | None = None  # replaces the built-in narration rules for character chats
-    # One line next to your newest message ("Reply as X only"): auto = for local models
-    # (Ollama, localhost servers) only; a card's own post-history instructions always go.
-    reminder: Literal["auto", "on", "off"] = "auto"
     stop_at_user_turn: bool = True  # stop generating when the model starts writing as you
     content: Literal["standard", "mature"] = "standard"  # mature: adult fiction, no lectures
-
-    @field_validator("reminder", mode="before")
-    @classmethod
-    def _old_bool(cls, v: object) -> object:
-        if isinstance(v, bool):  # older config files: true/false
-            return "auto" if v else "off"
-        return v
 
 
 class ImagesConfig(_Strict):
@@ -253,7 +243,6 @@ free_fallback = false    # true: a busy free OpenRouter model is swapped for a w
 max_tokens = 8192        # prompt budget for system prompt + history
 
 [roleplay]               # character chats (/char)
-reminder = "auto"        # one line next to your message: auto (local models only) | on | off
 stop_at_user_turn = true # cut the reply if the model starts writing your lines
 content = "standard"     # "mature": adult fiction, no lectures or disclaimers (see /content)
 # rules = """..."""      # replace the built-in narration rules
@@ -331,7 +320,7 @@ context_tokens = 32000
 # (ignored), so updating ChatClient never stops it from starting.
 RETIRED_KEYS = {
     "memory": ("brief", "brief_timeout"),
-    "roleplay": ("rewrite_repeats",),
+    "roleplay": ("rewrite_repeats", "reminder"),
     "models": ("refusal_fallback",),
 }
 

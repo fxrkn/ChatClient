@@ -88,7 +88,7 @@ async def test_char_wizard_runs_in_the_box_and_saves(chat, tmp_path, monkeypatch
         for text in ["", "", ""]:  # content, age, gender skipped
             asked.append(await answer(view, send, text))
         asked.append(await answer(view, send, "a ferry pilot"))  # concept
-        for _ in range(13):  # appearance ... example line: skipped
+        for _ in range(12):  # appearance ... example line: skipped
             asked.append(await answer(view, send, ""))
         asked.append(await answer(view, send, "n"))  # no AI help
         asked.append(await answer(view, send, "*Waves.* Ahoy."))  # opening scene
