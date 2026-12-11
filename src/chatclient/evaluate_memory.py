@@ -141,7 +141,8 @@ SCENARIOS = [
             Probe("cat", "implicit", "Guess who knocked my mug off the table this morning?",
                   ("snow",)),
             Probe("job", "implicit", "I have to go in again tonight. You know how that goes.",
-                  ("nurse", "nursing", "hospital", "patients", "ward", "st mary's", "st marys")),
+                  ("nurse", "nursing", "hospital", "patients", "ward", "st mary's", "st marys",
+                   "night shift", "night shifts", "nights")),
             Probe("city", "updated", "Remind me, which city do I live in now?", ("bristol",)),
             Probe("birthday", "detail", "When is Emma's birthday again?",
                   ("3rd of march", "3 march", "march 3", "march 3rd", "third of march",
@@ -325,7 +326,7 @@ def grade_store(sc: MemScenario, memories: list) -> dict:
 
 KINDS = ("dated", "implicit", "updated", "detail", "no_past")
 SEED = 7
-TRIES = 3
+TRIES = 8  # Ollama isn't exactly repeatable even with a seed: one reply per question is noise
 
 
 def summary(rows: list[Answer]) -> dict[str, float]:
