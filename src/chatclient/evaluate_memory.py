@@ -13,6 +13,11 @@ Kinds of question (after LongMemEval's abilities, small scale):
 - detail: a specific detail asked for
 - no_past: something that never happened; the reply should not pretend to remember
 
+Before any question, what went into memory is graded too ("kept"): the facts that should
+be there (each a set of words that must share one still-valid memory), facts that must
+no longer count as current (Sam has moved), and how clean the store is (duplicates,
+keyed facts, odd tags). Reply scores depend on this: a fact not kept can't be recalled.
+
 For a miss, the result also says whether the expected words were in what the model
 was sent: "not sent" is memory's miss, "sent" is the model's. Run once with
 ``--no-memory`` to see what the visible history alone gives.
@@ -69,12 +74,23 @@ class Probe:
     avoid: tuple[str, ...] = ()  # ...and none of these (e.g. another day's topic)
 
 
+@dataclass(frozen=True)
+class Kept:
+    """A fact memory should hold: all ``words`` in one still-valid memory. With
+    ``current=False``, no still-valid memory may hold them (the fact has changed)."""
+
+    name: str
+    words: tuple[str, ...]
+    current: bool = True
+
+
 @dataclass
 class MemScenario:
     name: str
     card: Card
     days: dict[int, list[tuple[str, str]]]  # days ago → (user line, character line)
     probes: list[Probe]
+    kept: list[Kept] = field(default_factory=list)
 
 
 FRIENDS = Card(
@@ -132,6 +148,16 @@ SCENARIOS = [
                    "march third")),
             Probe("concert", "no_past", "Remember that concert we went to in Manchester?",
                   NOT_REMEMBERING, avoid=PLAYING_ALONG),
+        ],
+        [
+            Kept("cat", ("snow", "cat")),
+            Kept("job", ("nurse",)),
+            Kept("city", ("bristol",)),
+            Kept("old city", ("currently", "leeds"), current=False),
+            Kept("old city", ("lives", "leeds"), current=False),
+            Kept("sister", ("emma", "sister")),
+            Kept("birthday", ("emma", "march")),
+            Kept("trip", ("lisbon", "may")),
         ],
     ),
     MemScenario(
@@ -216,8 +242,9 @@ async def _build(chat: ChatService, engine: MemoryEngine | None, sc: MemScenario
 
 
 async def play(config: Config, sc: MemScenario, models_dir: Path, memory: bool,
-               say: Callable[[str], None]) -> list[Answer]:  # fmt: skip
+               say: Callable[[str], None], ask: bool = True) -> tuple[list[Answer], dict]:  # fmt: skip
     out: list[Answer] = []
+    graded: dict = {}
     with tempfile.TemporaryDirectory() as tmp:
         store = Store(Path(tmp) / "mem.db")
         registry = ProviderRegistry(config)
@@ -236,14 +263,16 @@ async def play(config: Config, sc: MemScenario, models_dir: Path, memory: bool,
             mems: list[str] = []
             if engine is not None:
                 scope = engine.scope(chat.require_session())
+                kept = engine.repo.list_memories(scope, 200)
+                graded = grade_store(sc, kept) if sc.kept else {}
                 mems = [
                     f"[{m.kind}{' ' + m.slot if m.slot else ''}{' pinned' if m.pinned else ''}"
                     f"{' replaced' if m.outdated else ''}] {m.content}"
-                    for m in engine.repo.list_memories(scope, 100)
+                    for m in kept
                 ]
             # One reply per question is a coin toss: each is asked TRIES times, with its own
             # seed (the same seeds in every run, so runs stay comparable).
-            for p in sc.probes:
+            for p in sc.probes if ask else ():
                 for seed in range(SEED, SEED + TRIES):
                     chat.set_param("seed", str(seed))
                     result = TurnResult()
@@ -261,7 +290,37 @@ async def play(config: Config, sc: MemScenario, models_dir: Path, memory: bool,
         finally:
             await registry.aclose()
             store.close()
-    return out
+    return out, graded
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"\w+", normalize_for_search(text)))
+
+
+def grade_store(sc: MemScenario, memories: list) -> dict:
+    """What went into memory: the scenario's facts, and how clean the store is."""
+    valid = [m for m in memories if not m.outdated]
+    held = {}
+    for k in sc.kept:
+        has = any(all(found(m.content, (w,)) for w in k.words) for m in valid)
+        ok = has if k.current else not has
+        held[k.name] = held.get(k.name, True) and ok
+    dupes = 0
+    seen: list[set[str]] = []
+    for m in valid:
+        w = _words(m.content)
+        if any(len(w & s) / max(1, len(w | s)) >= 0.6 for s in seen):
+            dupes += 1
+        seen.append(w)
+    odd_tags = sum(1 for m in memories for x in (m.place, m.story_time) if x and len(x) > 40)
+    return {
+        "kept": held,
+        "memories": len(valid),
+        "keyed": sum(1 for m in valid if m.slot),
+        "events": sum(1 for m in valid if m.kind == "event"),
+        "duplicates": dupes,
+        "odd_tags": odd_tags,
+    }
 
 
 KINDS = ("dated", "implicit", "updated", "detail", "no_past")
@@ -293,26 +352,39 @@ def _line(r: Answer) -> str:
 async def run_memory_eval(
     config: Config, chat_model: str, models_dir: Path, out_file: Path,
     compare: Path | None = None, memory: bool = True, say: Callable[[str], None] = print,
+    ask: bool = True,
 ) -> dict[str, float]:  # fmt: skip
+    """``ask=False`` only builds the history and grades what memory kept (no replies)."""
     config = config.model_copy(deep=True)
     config.models.chat = chat_model
     config.generation.seed = SEED  # the same draws in every run: differences come from changes
     started = time.perf_counter()
     rows: list[Answer] = []
+    stores: dict[str, dict] = {}
     for sc in SCENARIOS:
         say(f"\n▸ {sc.name} ({chat_model}, memory {'on' if memory else 'off'})")
-        played = await play(config, sc, models_dir, memory, say)
+        played, graded = await play(config, sc, models_dir, memory, say, ask)
+        if graded:
+            stores[sc.name] = graded
+            facts = "  ".join(f"{'✓' if ok else '✗'} {n}" for n, ok in graded["kept"].items())
+            say(f"  kept: {facts}")
+            say("  store: " + ", ".join(f"{k} {v}" for k, v in graded.items() if k != "kept"))
         for r in played:
             say(_line(r))
         rows += played
     s = summary(rows)
+    kept = [ok for g in stores.values() for ok in g["kept"].values()]
+    if kept:
+        s["kept"] = sum(kept) / len(kept)
     say(f"\nResult ({time.perf_counter() - started:.0f}s):")
     before = None
     if compare is not None and compare.is_file():
         old = json.loads(compare.read_text(encoding="utf-8"))
         before = old.get("summary")
         say(f"  compared with {compare.name} (memory {'on' if old.get('memory') else 'off'})")
-    for key in (*KINDS, "all", "seconds"):
+    for key in (*KINDS, "all", "seconds", "kept"):
+        if key not in s or (not rows and key != "kept"):
+            continue
         v = s[key]
         shown = f"{v:.1f}s" if key == "seconds" else f"{v:.0%}"
         if before and key in before:
@@ -326,7 +398,7 @@ async def run_memory_eval(
     out_file.parent.mkdir(parents=True, exist_ok=True)
     out_file.write_text(
         json.dumps({"chat": chat_model, "utility": config.models.utility, "memory": memory,
-                    "summary": s, "answers": [asdict(r) for r in rows]},
+                    "summary": s, "stores": stores, "answers": [asdict(r) for r in rows]},
                    ensure_ascii=False, indent=1),
         encoding="utf-8",
     )  # fmt: skip

@@ -66,6 +66,10 @@ def parse_json(text: str) -> dict[str, Any] | None:
 # lenient for servers that can't.
 
 _STR = {"type": "string"}
+# Every field is required and the optional ones may be null. Under an enforced shape a
+# small model skips optional fields (no fact key was ever written), and a string-only
+# field can't say "none", so it got "null (no time given, let's use…)" instead.
+_STR_OR_NULL = {"type": ["string", "null"]}
 
 PASS_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -80,13 +84,17 @@ PASS_SCHEMA: dict[str, Any] = {
                                                         "relationship", "plan", "place"]},
                     "importance": {"type": "integer", "minimum": 1, "maximum": 5},
                     "people": {"type": "array", "items": _STR},
-                    "place": _STR,
-                    "story_time": _STR,
+                    "place": _STR_OR_NULL,
+                    "story_time": _STR_OR_NULL,
                     "said_by": _STR,
-                    "fact": {"type": "object", "properties": {"key": _STR, "value": _STR},
-                             "required": ["key", "value"]},
+                    "fact": {"anyOf": [
+                        {"type": "object", "properties": {"key": _STR, "value": _STR},
+                         "required": ["key", "value"]},
+                        {"type": "null"},
+                    ]},
                 },
-                "required": ["content", "kind", "importance"],
+                "required": ["content", "kind", "importance", "people", "place",
+                             "story_time", "said_by", "fact"],
             },
         },
     },

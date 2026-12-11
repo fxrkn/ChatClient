@@ -58,6 +58,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     p.add_argument("--compare", help="an earlier eval result file to compare with")
     p.add_argument("--no-memory", action="store_true", help="run an eval without memory")
+    p.add_argument(
+        "--kept-only",
+        action="store_true",
+        help="--eval-memory: only check what went into memory, ask no questions",
+    )
     p.add_argument("--regrade", help="grade an earlier --eval-roleplay result again (--judge)")
     p.add_argument(
         "--serve",
@@ -223,7 +228,13 @@ async def eval_roleplay(args: argparse.Namespace, config: Config, paths: AppPath
     compare = find(args.compare) if args.compare else None
     if args.eval_memory:
         await run_memory_eval(
-            config, chat, paths.data_dir / "models", out, compare, memory=not args.no_memory
+            config,
+            chat,
+            paths.data_dir / "models",
+            out,
+            compare,
+            memory=not args.no_memory,
+            ask=not args.kept_only,
         )
         return 0
     if args.regrade:

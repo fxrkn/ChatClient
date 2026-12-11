@@ -40,3 +40,24 @@ async def test_the_eval_plays_every_probe_from_the_same_history(tmp_path):
     assert early and not any(a["sent"] for a in early)
     assert data["memory"] is False and 0.0 <= s["all"] <= 1.0
     assert any("Result" in line for line in lines)
+
+
+def test_the_store_grade_checks_facts_kept_and_facts_replaced():
+    from types import SimpleNamespace
+
+    from chatclient.evaluate_memory import grade_store
+
+    def mem(text, outdated=False, slot=None):
+        return SimpleNamespace(content=text, outdated=outdated, slot=slot, kind="fact",
+                               place=None, story_time=None)  # fmt: skip
+
+    sc = SCENARIOS[0]
+    g = grade_store(sc, [
+        mem("Sam's cat is called Snow."), mem("Sam is currently in Leeds.", outdated=True),
+        mem("Sam lives in Bristol.", slot="sam city"), mem("Sam lives in Bristol now."),
+    ])  # fmt: skip
+    assert g["kept"]["cat"] and g["kept"]["city"] and g["kept"]["old city"]
+    assert not g["kept"]["job"]
+    assert g["keyed"] == 1 and g["duplicates"] == 1
+    g = grade_store(sc, [mem("Sam is currently in Leeds.")])
+    assert not g["kept"]["old city"]
