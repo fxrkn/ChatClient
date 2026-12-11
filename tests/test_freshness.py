@@ -19,14 +19,8 @@ def test_repetition_is_measured_in_any_language():
     assert freshness.repetition(LOOP, [LOOP]) == 1.0
     assert freshness.repetition(LOOP, ["We walk down the empty hall together."]) < 0.1
     tr = "Nefesim kesiliyor, sessiz odada fazla yüksek gelen keskin bir soluk. Dudaklarına bakıyorum."
-    assert freshness.is_repetitive(tr, ["Önce bir şey dedim. " + tr])
+    assert freshness.repetition(tr, ["Önce bir şey dedim. " + tr]) >= freshness.REPEAT_THRESHOLD
     assert freshness.repetition("Yes.", ["Yes."]) == 0.0  # too short to judge
-
-
-def test_fresh_note_is_built_from_the_last_reply():
-    note = freshness.fresh_note(LOOP, "Sam")
-    assert '"My breath hitches, a sharp intake…"' in note and "Sam" in note
-    assert freshness.fresh_note("", "Sam") == ""
 
 
 async def say(chat, text):

@@ -48,6 +48,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="play scripted chats with a real model and score the replies (uses -m and --judge)",
     )
     p.add_argument("--judge", help="model that grades --eval-roleplay replies (provider:model)")
+    p.add_argument(
+        "--utility",
+        help="model for memory work in --eval-roleplay (provider:model, or 'chat' for -m)",
+    )
     p.add_argument("--compare", help="an earlier --eval-roleplay result file to compare with")
     p.add_argument("--no-memory", action="store_true", help="--eval-roleplay without memory")
     p.add_argument("--regrade", help="grade an earlier --eval-roleplay result again (--judge)")
@@ -222,6 +226,8 @@ async def eval_roleplay(args: argparse.Namespace, config: Config, paths: AppPath
     last = store.kv_get("last_model") or ""
     store.close()
     chat = args.model or config.models.chat or last
+    if args.utility:  # e.g. keep everything local while config names a cloud utility model
+        config.models.utility = chat if args.utility == "chat" else args.utility
     judge = args.judge or config.models.utility or chat
     if not chat:
         print("error: no model; use -m provider:model", file=sys.stderr)

@@ -1,13 +1,9 @@
 """Keeping replies fresh: measure repetition instead of guessing at it.
 
 Small models drift into loops: the same opening, the same sentences, sometimes the
-previous reply copied whole. Two tools, both language-independent:
-
-- ``repetition``: the share of a reply's word triples that already appeared in recent
-  replies (0 = all new, 1 = a copy). The app rewrites a reply that scores high.
-- ``fresh_note``: a short note for the next turn built from what was actually written
-  last time (its opening), instead of the same static text every turn, which small
-  models end up parroting.
+previous reply copied whole. ``repetition`` is the share of a reply's word triples that
+already appeared in recent replies (0 = all new, 1 = a copy); the app rewrites a reply
+that scores high. Language-independent.
 """
 
 from __future__ import annotations
@@ -40,25 +36,10 @@ def repetition(reply: str, previous: Sequence[str]) -> float:
     return len(new & seen) / len(new)
 
 
-def is_repetitive(reply: str, previous: Sequence[str]) -> bool:
-    return repetition(reply, previous) >= REPEAT_THRESHOLD
-
-
 def opening(text: str, words: int = OPENING_WORDS) -> str:
     plain = " ".join(text.replace("*", " ").split())
     parts = plain.split(" ")
     return " ".join(parts[:words]) + ("…" if len(parts) > words else "")
-
-
-def fresh_note(previous_reply: str, user: str) -> str:
-    """For the next turn: don't echo the last reply; answer what the user just did."""
-    if not previous_reply.strip():
-        return ""
-    return (
-        f'Your previous reply began "{opening(previous_reply)}". Begin differently and reuse '
-        f"no sentences or images from earlier replies. Respond to what {user} just wrote, "
-        "then take it one step further yourself."
-    )
 
 
 def rewrite_note(repeated: str, user: str) -> str:

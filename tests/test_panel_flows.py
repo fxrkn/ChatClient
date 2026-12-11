@@ -168,13 +168,19 @@ async def test_ctrl_c_stops_a_streaming_reply_and_keeps_the_partial_text(
 ):
     monkeypatch.setattr(EchoProvider, "delay", 0.05)
     words = " ".join(f"word{i}" for i in range(60))  # about 3 seconds
+
+    def reply() -> str:
+        # Only the streamed reply: the user's own message on screen has every word too.
+        text = flat(view)
+        return text.split("in context)", 1)[1] if "in context)" in text else ""
+
     async with running_panel(chat, tmp_path, monkeypatch) as (view, repl, send):
         await send(words)
-        await until(lambda: "word3" in flat(view), 5)
+        await until(lambda: "word3" in reply(), 5)
         assert view.is_busy()
         send.raw("\x03")
         await until(lambda: repl.t("cancelled") in flat(view) and not view.is_busy())
-        assert "word3" in flat(view) and "word59" not in flat(view)
+        assert "word3" in reply() and "word59" not in reply()
         await send("/help")  # still alive
         await until(lambda: "/layout" in flat(view) and not view.is_busy())
 
