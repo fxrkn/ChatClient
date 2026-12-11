@@ -7,6 +7,7 @@ long conversations silently lose their beginning) and ``keep_alive``.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 from collections.abc import AsyncIterator, Sequence
@@ -27,6 +28,20 @@ from chatclient.providers.base import (
 log = logging.getLogger(__name__)
 
 
+def parse_stops(parameters: str) -> list[str]:
+    """``stop "<|im_end|>"`` lines of ``/api/show``'s parameters → the strings."""
+    out = []
+    for line in parameters.splitlines():
+        key, _, value = line.strip().partition(" ")
+        if key == "stop" and (value := value.strip()):
+            try:
+                value = json.loads(value) if value.startswith('"') else value
+            except ValueError:
+                value = value.strip('"')
+            out.append(str(value))
+    return out
+
+
 def _ns(value: object) -> float | None:
     """Ollama reports durations in nanoseconds."""
     return value / 1e9 if isinstance(value, int | float) else None
@@ -38,6 +53,24 @@ class OllamaProvider(HttpProvider):
     def __init__(self, name: str, config: ProviderConfig, api_key: str | None = None):
         super().__init__(name, config, api_key)
         self._no_think: set[str] = set()  # models that rejected the "think" parameter
+        self._own_stops: dict[str, list[str]] = {}  # each model's stop strings (its Modelfile)
+
+    async def model_stops(self, model: str) -> list[str]:
+        """The stop strings the model's own Modelfile sets. A ``stop`` sent with a request
+        replaces them in Ollama, so without them a model whose end-of-turn marker is a
+        stop string (e.g. "<|im_end|>") writes past its turn, often as the user."""
+        if model not in self._own_stops:
+            stops: list[str] = []
+            try:
+                resp = await self.client.post(
+                    f"{self.base_url}/api/show", json={"model": model}, timeout=5.0
+                )
+                if resp.status_code == 200:
+                    stops = parse_stops(resp.json().get("parameters") or "")
+            except (httpx.HTTPError, ValueError):
+                log.info("%s: could not read the stop strings of %s", self.name, model)
+            self._own_stops[model] = stops
+        return self._own_stops[model]
 
     def auth_headers(self) -> dict[str, str]:
         # Remote/proxied Ollama deployments sometimes sit behind a bearer token.
@@ -82,6 +115,9 @@ class OllamaProvider(HttpProvider):
         self, model: str, messages: Sequence[ChatMessage], params: GenParams
     ) -> AsyncIterator[StreamEvent]:
         try:
+            if params.stop:  # ours would replace the model's own: send both
+                own = [s for s in await self.model_stops(model) if s not in params.stop]
+                params = dataclasses.replace(params, stop=[*params.stop, *own])
             for attempt in range(2):
                 body = self.build_body(model, messages, params)
                 async with self.client.stream(

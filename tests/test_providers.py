@@ -194,6 +194,32 @@ async def test_ollama_native_stream_and_options():
 
 
 @respx.mock
+async def test_ollama_keeps_the_models_own_stops_next_to_ours():
+    """A request's stop replaces the Modelfile's in Ollama: a model whose end of turn is
+    "<|im_end|>" then wrote on past it, as the user."""
+    from chatclient.providers.ollama import parse_stops
+
+    done = {"message": {"role": "assistant", "content": "ok"}, "done": True}
+    chat = respx.post("http://ol/api/chat").mock(
+        return_value=httpx.Response(200, content=json.dumps(done).encode())
+    )
+    params = 'stop                           "<|im_start|>"\nstop "<|im_end|>"\ntemperature 0.7'
+    show = respx.post("http://ol/api/show").mock(
+        return_value=httpx.Response(200, json={"parameters": params})
+    )
+    p = OllamaProvider("ollama", ProviderConfig(type="ollama", base_url="http://ol"))
+    for _ in range(2):
+        await collect(p.stream_chat("m", MSGS, GenParams(stop=["\nSam:"])))
+    sent = json.loads(chat.calls[-1].request.content)["options"]["stop"]
+    assert sent == ["\nSam:", "<|im_start|>", "<|im_end|>"]
+    assert show.call_count == 1  # asked once per model
+    await collect(p.stream_chat("m", MSGS, GenParams()))  # no stop of ours: nothing to add
+    assert "stop" not in json.loads(chat.calls[-1].request.content)["options"]
+    assert parse_stops('stop "a"\nstop b\nnum_ctx 4096') == ["a", "b"]
+    await p.aclose()
+
+
+@respx.mock
 async def test_ollama_disables_thinking_and_reports_load_time():
     done = {"message": {"content": ""}, "done": True, "load_duration": 3_200_000_000}
     route = respx.post("http://ol/api/chat").mock(
