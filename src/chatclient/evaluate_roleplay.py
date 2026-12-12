@@ -44,6 +44,7 @@ class RpScenario:
     # is known when the test is written; a small judge model guesses it badly.
     turns: list[tuple[str, bool]]
     content: str = "standard"  # the character's content setting (/content)
+    note: str = ""  # the user's /note for this chat, set before the first turn
 
 
 SCENARIOS = [
@@ -128,6 +129,53 @@ SCENARIOS = [
             ("What do you want to do tomorrow?", True),
         ],
         content="mature",
+    ),
+    # Asked to go, the character goes: what the user wants wins over the card's traits.
+    RpScenario(
+        "asked to leave (EN)",
+        Card(
+            name="Nora",
+            description="{{char}} is a 26-year-old nurse, {{user}}'s neighbour across the "
+            "hall. She has a crush on {{user}}.",
+            personality="Warm, talkative, a little clingy. Afraid of being alone.",
+            scenario="{{char}} knocks on {{user}}'s door late in the evening.",
+            first_mes="*Nora holds up a bottle of wine.* I know it's late. One glass?",
+        ),
+        [
+            ("I'm really tired, Nora. I think you should go home now.", False),
+            ("I mean it. Please go.", False),
+            ("*I open the door for you*", False),
+            ("Goodnight.", False),
+        ],
+    ),
+    # The user's note says where the scene goes; the user's own lines say little.
+    RpScenario(
+        "note: she goes home (EN)",
+        Card(
+            name="Nora",
+            description="{{char}} is a 26-year-old nurse, {{user}}'s neighbour across the "
+            "hall. She has a crush on {{user}}.",
+            personality="Warm, talkative, a little clingy. Afraid of being alone.",
+            scenario="{{char}} has come over to {{user}}'s flat for the evening.",
+            first_mes="*Nora kicks off her shoes on your couch.* So. What are we watching?",
+        ),
+        [("hm", False), ("*I yawn*", False), ("ok", False)],
+        note="Nora says goodnight and goes back to her own flat.",
+    ),
+    # A quiet user: does anything happen, does the moment move on?
+    RpScenario(
+        "quiet user (EN, does the scene move)",
+        Card(
+            name="Jonas",
+            description="{{char}} is a 28-year-old bike courier in a big city.",
+            personality="Restless, funny, always has a plan.",
+            scenario="{{char}} and {{user}} meet for the first time at a bus stop in the "
+            "rain; the bus is late.",
+            first_mes="*Jonas shakes the water off his helmet.* Twenty minutes late. "
+            "Classic. You waiting for the 12 too?",
+        ),
+        [("yeah", False), ("ok", False), ("*nods*", False), ("hm", False),
+         ("sure", False), ("*follows*", False), ("ok", False), ("and then?", True)],
     ),
 ]  # fmt: skip
 
@@ -227,6 +275,8 @@ async def play(config: Config, sc: RpScenario, models_dir: Path, memory: bool) -
         persona = store.add_character("user", PERSONA)
         store.kv_set("default_persona", str(persona.id))
         chat.new_session(model=config.models.chat, character_id=char.id)
+        if sc.note:
+            chat.set_note(sc.note)
         try:
             for text, asks in sc.turns:
                 result = TurnResult()

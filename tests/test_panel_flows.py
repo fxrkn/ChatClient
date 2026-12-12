@@ -87,9 +87,8 @@ async def test_char_wizard_runs_in_the_box_and_saves(chat, tmp_path, monkeypatch
         asked = [await answer(view, send, "Kai")]  # name
         for text in ["", "", ""]:  # content, age, gender skipped
             asked.append(await answer(view, send, text))
-        asked.append(await answer(view, send, "a ferry pilot"))  # concept
-        for _ in range(12):  # appearance ... example line: skipped
-            asked.append(await answer(view, send, ""))
+        asked.append(await answer(view, send, "a ferry pilot"))  # who
+        asked.append(await answer(view, send, ""))  # how it starts: skipped
         asked.append(await answer(view, send, "n"))  # no AI help
         asked.append(await answer(view, send, "*Waves.* Ahoy."))  # opening scene
         asked.append(await answer(view, send, "y"))  # save
@@ -101,7 +100,7 @@ async def test_char_wizard_runs_in_the_box_and_saves(chat, tmp_path, monkeypatch
     kai = chat.store.find_character("kai")
     assert kai is not None
     assert kai.card.first_mes == "*Waves.* Ahoy."
-    assert "a ferry pilot" in kai.card.description or "a ferry pilot" in kai.card.personality
+    assert kai.card.description == "A ferry pilot."
     assert chat.require_session().character_id != kai.id  # "n": not started
 
 

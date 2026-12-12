@@ -175,7 +175,7 @@ async def test_character_session_flow(chat, monkeypatch):
 
     msgs: list[ChatMessage] = seen["messages"]
     assert msgs[0].role == "system" and "# Alpha" in msgs[0].content
-    assert "Current date:" in msgs[0].content
+    assert "Current date:" not in msgs[0].content  # a story keeps its own time
     assert msgs[1].role == "assistant"  # greeting is part of the context
     assert msgs[-1].content == "Is there a room free?"  # a cloud model: nothing added to it
     assert seen["params"].stop == ["\nUser:"]

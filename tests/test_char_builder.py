@@ -23,7 +23,7 @@ from chatclient.providers.echo import EchoProvider
 
 
 def test_parse_choice_numbers_custom_and_limits():
-    opts = options("temperament")
+    opts = options("gender")
     assert parse_choice("1", opts, 1) == [opts[0].phrase]
     assert parse_choice("1, 3", opts, 2) == [opts[0].phrase, opts[2].phrase]
     assert parse_choice("1 2 3", opts, 2) == [opts[0].phrase, opts[1].phrase]  # capped
@@ -32,35 +32,28 @@ def test_parse_choice_numbers_custom_and_limits():
     assert parse_choice("", opts, 2) == []
 
 
-def test_build_card_reads_naturally():
+def test_build_card_is_the_users_own_words():
     a = WizardAnswers(
         name="Theo",
-        concept="a fisherman from the coast, 40",
-        temperament=["calm and unhurried", "grumpy but kind-hearted"],
-        speech=["speaks in short, dry sentences; no wasted words"],
-        values=["freedom"],
-        fear=["being alone"],
-        relationship=["they are meeting for the first time"],
-        genre=["in the present day, in everyday life"],
-        place="on the pier at dawn",
-        example="Theo is grumpy today.",
+        age="40",
+        gender=["man"],
+        who="a grumpy fisherman with a soft spot for stray dogs",
+        start="{{user}} asks Theo for a boat ride on the pier at dawn",
     )
     card = build_card(a)
-    assert card.description.startswith("{{char}}: a fisherman from the coast, 40.")
-    assert "The story is set in the present day" in card.description
-    assert "Temperament: calm and unhurried; grumpy but kind-hearted." in card.personality
-    assert "Deepest fear: being alone." in card.personality
-    assert card.scenario == (
-        "{{char}} and {{user}}: they are meeting for the first time. Scene: on the pier at dawn."
+    assert card.description == (
+        "{{char}} is a 40-year-old man. A grumpy fisherman with a soft spot for stray dogs."
     )
-    assert card.mes_example == "<START>\n{{char}}: Theo is grumpy today."
+    assert card.scenario == "{{user}} asks Theo for a boat ride on the pier at dawn."
+    assert card.personality == "" and card.mes_example == ""  # nothing the app made up
     text = compile_system_prompt(card, None)
-    assert "Theo: a fisherman" in text and "{{" not in text
+    assert "## How the story began" in text and "{{" not in text
 
 
 def test_build_card_minimal_answers():
     card = build_card(WizardAnswers(name="X"))
     assert card.name == "X" and card.description == "" and card.personality == ""
+    assert card.scenario == ""
 
 
 def test_clean_mes_example_normalises_markers():
@@ -149,27 +142,11 @@ def test_mature_card_states_age_and_content():
     from chatclient.characters import card_content
 
     a = WizardAnswers(
-        name="Kai",
-        content="mature",
-        age="31",
-        gender=["man"],
-        concept="runs a cocktail bar",
-        appearance="tall, dark stubble",
-        likes="jazz; hates small talk",
-        backstory="divorced two years ago",
-        relationship=["old friends who go back years"],
-        history="they kissed once, last summer",
-        themes=["romance and passion", "explicit, detailed sex"],
+        name="Kai", content="mature", age="31", gender=["man"], who="runs a cocktail bar"
     )
     card = build_card(a)
-    assert card.description.startswith(
-        "{{char}} is a 31-year-old man. {{char}}: runs a cocktail bar."
-    )
-    assert "Appearance: tall, dark stubble." in card.description
-    assert "Background: divorced two years ago." in card.description
-    assert "Likes and dislikes: jazz; hates small talk." in card.personality
-    assert "old friends who go back years. they kissed once, last summer." in card.scenario
-    assert "both are adults" in card.scenario and "Themes the story explores" in card.scenario
+    assert card.description == "{{char}} is a 31-year-old man. Runs a cocktail bar."
+    assert card.scenario == ""  # no boilerplate: the mature rule and the age say it
     assert card_content(card) == "mature" and "mature" in card.tags
     assert card_content(Card.from_json(card.to_json())) == "mature"  # survives export/import
 

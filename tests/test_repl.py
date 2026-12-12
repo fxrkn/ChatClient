@@ -58,19 +58,8 @@ async def test_repl_character_flow(chat, tmp_path, capsys, shipped):
         "\r"  # content: skipped = standard
         "\r"  # age: skipped (fine for a standard character)
         "\r"  # gender: skipped
-        "A fisherman from the coast, 40\r"  # concept
-        "\r"  # appearance: skipped
-        "1,9\r"  # temperament: warm, calm
-        "1\r"  # speech: short and dry
-        "my own words\r"  # values: free text
-        "\r"  # fear: skipped
-        "\r"  # likes: skipped
-        "\r"  # background: skipped
-        "1\r"  # relationship: strangers
-        "\r"  # history: skipped
-        "1\r"  # genre: modern day
-        "On the pier at dawn\r"  # place
-        "Theo is grumpy today.\r"  # example line
+        "A grumpy fisherman from the coast, 40\r"  # who
+        "Mira asks Theo for a boat ride on the pier at dawn\r"  # how it starts
         "n\r"  # no AI help
         "*Folds the nets.* You're early.\r"  # first message typed by hand
         "\r"  # save? (default yes)
@@ -84,22 +73,14 @@ async def test_repl_character_flow(chat, tmp_path, capsys, shipped):
     assert "Test greeting line" in out  # Alpha's greeting shown
     theo = chat.store.find_character("theo")
     assert theo is not None
-    p = theo.card.personality
-    assert "Temperament: warm and sincere; calm and unhurried." in p
-    assert "Speech: speaks in short, dry sentences" in p
-    assert "Values: my own words." in p and "fear" not in p
-    assert theo.card.scenario == (
-        "{{char}} and {{user}}: they are meeting for the first time. Scene: On the pier at dawn."
-    )
-    assert theo.card.mes_example == "<START>\n{{char}}: Theo is grumpy today."
+    assert theo.card.description == "A grumpy fisherman from the coast, 40."
+    assert theo.card.scenario == "Mira asks Theo for a boat ride on the pier at dawn."
+    assert theo.card.personality == "" and theo.card.mes_example == ""
     s = chat.require_session()
     assert s.character_id == theo.id  # started chatting with the new character
     assert chat.persona().name == "Mira"
     assert chat.history()[0].content.startswith("*Folds the nets.*")
     assert "Character: Theo" in out
-
-
-SKIP_12 = "\r" * 12
 
 
 async def test_repl_wizard_ai_fill_and_export_import(chat, tmp_path, capsys, monkeypatch):
@@ -118,11 +99,10 @@ async def test_repl_wizard_ai_fill_and_export_import(chat, tmp_path, capsys, mon
         "/char new\r"
         "Mo\r"
         "\r\r\r"  # content, age, gender skipped
-        "a baker\r"
-        f"{SKIP_12}"  # appearance … example line: all skipped
-        "y\r"  # AI help
-        "y\r"  # accept opening scene
-        "r\r"  # retry example lines
+        "a baker\r"  # who
+        "\r"  # how it starts: skipped
+        "y\r"  # AI help: the opening line only
+        "r\r"  # retry it
         "y\r"  # accept the retry
         "y\r"  # save
         "n\r"  # don't start now
@@ -132,7 +112,7 @@ async def test_repl_wizard_ai_fill_and_export_import(chat, tmp_path, capsys, mon
     await run_script(chat, tmp_path, keys)
     mo = chat.store.find_character("mo")
     assert mo.card.first_mes == "*Waves.* Hi!"
-    assert mo.card.mes_example.startswith("<START>\n{{user}}: hi")
+    assert mo.card.mes_example == ""  # no example lines for the model to copy
     exported = tmp_path / "exports" / "Mo.json"
     assert exported.is_file()
     capsys.readouterr()
@@ -166,10 +146,8 @@ async def test_character_wizard_mature_needs_an_adult_age(chat, tmp_path, capsys
     answers = [
         "/char new", "Kai", "2",   # name, content: mature
         "16", "31",                 # under 18 is asked again
-        "1", "runs a bar", "tall",  # gender, concept, appearance
-        "6", "1", "1", "", "jazz", "",  # temperament, speech, values, fear, likes, background
-        "2", "we kissed once", "6", "his flat",  # relationship, history, genre, place
-        "1,2", "",                  # themes, example line
+        "1", "runs a bar",          # gender, who
+        "old friends who kissed once, at his flat",  # how it starts
         "n", "Hi.", "y", "n",       # no AI help, opening line, save, don't start
         "/quit",
     ]  # fmt: skip
@@ -179,5 +157,5 @@ async def test_character_wizard_mature_needs_an_adult_age(chat, tmp_path, capsys
     kai = chat.store.find_character("Kai")
     assert kai is not None and card_content(kai.card) == "mature"
     assert kai.card.description.startswith("{{char}} is a 31-year-old man.")
-    assert "old friends who go back years. we kissed once." in kai.card.scenario
+    assert kai.card.scenario == "Old friends who kissed once, at his flat."
     assert "initiative" not in kai.card.personality.lower()  # no behaviour lines added

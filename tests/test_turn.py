@@ -144,12 +144,12 @@ async def test_the_users_note_goes_with_every_message_until_cleared(env):
     assert chat.set_note("  Ali leads   the story for now ") == "Ali leads the story for now"
     await say(chat, "hello")
     last = calls[-1][-1].content
-    assert last.startswith(BACKGROUND) and last.endswith("\n\nhello")  # the message untouched
-    assert "Ali's note: Ali leads the story for now" in last
+    # behind the message, read last: the user's wish, not a fact in the background
+    assert last == "hello\n\n[Ali's note, outside the story: Ali leads the story for now]"
     assert "Ali leads" not in calls[-1][0].content  # next to the message, not in the system
     await say(chat, "and now?")
-    assert "Ali's note:" in calls[-1][-1].content  # every message, not once
-    assert "Ali's note:" not in calls[-1][-3].content  # earlier messages stay as they were
+    assert "Ali's note" in calls[-1][-1].content  # every message, not once
+    assert "Ali's note" not in calls[-1][-3].content  # earlier messages stay as they were
 
     first = chat.require_session().id
     chat.new_session(model="echo:echo", character_id=chat.character().id)
@@ -162,7 +162,7 @@ async def test_the_users_note_goes_with_every_message_until_cleared(env):
         chat.set_note("x" * 301)
     assert chat.set_note(None) == ""
     await say(chat, "hi")
-    assert "note:" not in calls[-1][-1].content
+    assert "'s note" not in calls[-1][-1].content
 
 
 async def test_a_private_chat_gets_no_memory(env):

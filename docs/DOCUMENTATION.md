@@ -86,7 +86,7 @@ version stays available with `/prev`.
 |---|---|
 | `/char` | which character this chat is with |
 | `/char list` | all characters |
-| `/char new` | create one step by step: content setting, age, look, personality, history, who leads, themes; the AI can write the opening scene |
+| `/char new` | create one in a few questions: content setting, age, who they are and how the story starts, in your own words; the AI can write the opening line |
 | `/char <name>` or `/char use [name]` | start a chat with a character |
 | `/char show [name]` | show the card |
 | `/char edit` | edit every field |

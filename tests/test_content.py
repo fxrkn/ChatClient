@@ -169,5 +169,5 @@ def test_a_character_keeps_its_own_content_setting(chat):
 def test_the_wizard_writes_no_behaviour_lines_into_the_card():
     from chatclient.char_builder import WizardAnswers, build_card
 
-    card = build_card(WizardAnswers(name="Kai", concept="runs a bar"))
+    card = build_card(WizardAnswers(name="Kai", who="runs a bar", start="a quiet night at the bar"))
     assert "initiative" not in card.personality.lower() and "steer" not in card.personality

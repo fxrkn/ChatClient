@@ -52,13 +52,22 @@ def system_text(base_prompt: str, today: date | None, story: Sequence[StoryPart]
     return text
 
 
-def with_background(user_text: str, background: str, user_name: str = "the user") -> str:
-    """Put ``background`` in front of the newest user turn.
+def with_background(
+    user_text: str, background: str, user_name: str = "the user", after: str = ""
+) -> str:
+    """Put ``background`` in front of the newest user turn, and ``after`` behind it.
 
     Sent inside the user turn (not as a mid-history system message) because many local
-    chat templates reject system messages there. Marked as not part of the user's
-    message, so the reply doesn't answer it as if they had said it in the story."""
-    return f"[Background, not part of {user_name}'s message:\n{background.strip()}]\n\n{user_text}"
+    chat templates reject system messages there. The background (facts) is marked as not
+    part of the user's message, so the reply doesn't answer it as if they had said it in
+    the story. ``after`` holds the user's note and the card's own note: wishes for the
+    story, not facts, so they come last, where they are read as such."""
+    text = user_text
+    if background.strip():
+        text = f"[Background, not part of {user_name}'s message:\n{background.strip()}]\n\n{text}"
+    if after.strip():
+        text = f"{text}\n\n{after.strip()}"
+    return text
 
 
 def build_context(
@@ -69,6 +78,7 @@ def build_context(
     background: str | None = None,
     story: Sequence[StoryPart] = (),
     user_name: str = "the user",
+    after: str | None = None,
 ) -> BuiltContext:
     """Keep the newest messages that fit; the latest message is always included.
 
@@ -79,6 +89,8 @@ def build_context(
     used = base_cost + story_cost
     if background:
         used += estimate_tokens(background) + MESSAGE_OVERHEAD_TOKENS
+    if after:
+        used += estimate_tokens(after) + 2
     picked: list[Message] = []
     for i, msg in enumerate(reversed(history)):
         cost = estimate_tokens(msg.content) + MESSAGE_OVERHEAD_TOKENS
@@ -95,6 +107,8 @@ def build_context(
     system = system_text(system_prompt, today, kept_story)
     msgs = [ChatMessage("system", system)] if system else []
     msgs += [ChatMessage(m.role, m.content) for m in picked if m.role in ("user", "assistant")]  # type: ignore[arg-type]
-    if background and msgs and msgs[-1].role == "user":
-        msgs[-1] = ChatMessage("user", with_background(msgs[-1].content, background, user_name))
+    if (background or after) and msgs and msgs[-1].role == "user":
+        msgs[-1] = ChatMessage(
+            "user", with_background(msgs[-1].content, background or "", user_name, after or "")
+        )
     return BuiltContext(msgs, used, len(picked), len(history) - len(picked), len(kept_story))

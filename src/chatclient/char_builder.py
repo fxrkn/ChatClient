@@ -1,5 +1,10 @@
-"""Free character creation: multiple-choice wizard → template card, plus optional
-single-field AI helpers that are small enough for small local models.
+"""Free character creation: a short wizard → card, plus optional single-field AI
+helpers that are small enough for small local models.
+
+The wizard asks for little, in the user's own words: who the character is and how the
+story starts. Trait menus (fear, values, themes…) went into the system prompt on every
+turn and small models played them as the whole character (a fear became the only
+thing the character acted on).
 
 Everything except ``generate_field`` is deterministic code (no LLM calls).
 """
@@ -44,89 +49,6 @@ OPTIONS: dict[str, list[Option]] = {
             ("Man", "man"),
             ("Woman", "woman"),
             ("Non-binary", "non-binary person"),
-        ]
-    ),
-    "themes": _opts(
-        [
-            ("Romance", "romance and passion"),
-            ("Explicit sex", "explicit, detailed sex"),
-            ("Dark / violent", "dark themes and violence"),
-            ("Psychological drama", "psychological tension and drama"),
-            ("Kink / BDSM", "kink and BDSM"),
-            ("Horror", "horror"),
-        ]
-    ),
-    "temperament": _opts(
-        [
-            ("Warm", "warm and sincere"),
-            ("Reserved", "reserved, slow to open up"),
-            ("Playful", "playful and teasing"),
-            ("Sarcastic", "sarcastic, dry-witted"),
-            ("Shy", "shy and hesitant"),
-            ("Confident", "confident and decisive"),
-            ("Melancholic", "quietly melancholic"),
-            ("Energetic", "energetic and restless"),
-            ("Calm", "calm and unhurried"),
-            ("Mysterious", "mysterious, gives little away"),
-            ("Grumpy", "grumpy but kind-hearted"),
-            ("Curious", "curious, full of questions"),
-        ]
-    ),
-    "speech": _opts(
-        [
-            ("Short and dry", "speaks in short, dry sentences; no wasted words"),
-            ("Warm and chatty", "talks warmly and freely, loves a good chat"),
-            ("Polite and formal", "speaks politely, carefully, a little formally"),
-            ("Poetic", "speaks in images and metaphors"),
-            ("Street", "casual, slangy, street-smart speech"),
-            ("Nervous", "hesitant, trails off mid-sentence"),
-        ]
-    ),
-    "values": _opts(
-        [
-            ("Honesty", "honesty"),
-            ("Loyalty", "loyalty"),
-            ("Freedom", "freedom"),
-            ("Family", "family"),
-            ("Ambition", "ambition and success"),
-            ("Knowledge", "knowledge and curiosity"),
-            ("Justice", "justice"),
-            ("Art", "art and beauty"),
-            ("Adventure", "adventure"),
-            ("Peace", "peace and simplicity"),
-        ]
-    ),
-    "fear": _opts(
-        [
-            ("Loneliness", "being alone"),
-            ("Failure", "failing"),
-            ("Loss", "losing the people they love"),
-            ("Looking weak", "looking weak"),
-            ("The past", "their past catching up with them"),
-            ("Losing control", "losing control"),
-            ("Abandonment", "being abandoned"),
-            ("An ordinary life", "an ordinary, wasted life"),
-        ]
-    ),
-    "relationship": _opts(
-        [
-            ("Strangers", "they are meeting for the first time"),
-            ("Old friends", "old friends who go back years"),
-            ("Colleagues", "they work at the same place"),
-            ("Neighbours", "neighbours who know each other by sight"),
-            ("Rivals", "rivals with a friendly, prickly competition"),
-            ("Mentor", "{{char}} is a mentor guiding {{user}}"),
-            ("Travel companions", "companions on the same journey"),
-        ]
-    ),
-    "genre": _opts(
-        [
-            ("Modern day", "in the present day, in everyday life"),
-            ("Fantasy", "in a fantasy world where magic is real"),
-            ("Sci-fi", "in the far future, in a science-fiction world"),
-            ("Historical", "in a past century"),
-            ("Mystery", "in a tense atmosphere full of mysteries"),
-            ("Romance", "in an emotional, romantic story"),
         ]
     ),
 }
@@ -175,20 +97,8 @@ class WizardAnswers:
     content: str = "standard"  # "standard" | "mature"
     age: str = ""
     gender: list[str] | None = None
-    concept: str = ""
-    appearance: str = ""
-    temperament: list[str] | None = None
-    speech: list[str] | None = None
-    values: list[str] | None = None
-    fear: list[str] | None = None
-    likes: str = ""
-    backstory: str = ""
-    relationship: list[str] | None = None
-    history: str = ""  # what has happened between them so far
-    genre: list[str] | None = None
-    place: str = ""
-    themes: list[str] | None = None
-    example: str = ""
+    who: str = ""  # who the character is, in the user's words
+    start: str = ""  # how the story starts: where, and how the two know each other
 
 
 def _join(items: list[str] | None) -> str:
@@ -198,7 +108,11 @@ def _join(items: list[str] | None) -> str:
 
 def _sentence(text: str) -> str:
     text = text.strip()
-    return text if not text or text[-1] in ".!?…" else text + "."
+    if not text:
+        return ""
+    if not text.startswith("{{"):
+        text = text[0].upper() + text[1:]
+    return text if text[-1] in ".!?…" else text + "."
 
 
 def _identity(a: WizardAnswers) -> str:
@@ -213,46 +127,12 @@ def _identity(a: WizardAnswers) -> str:
 
 
 def build_card(a: WizardAnswers) -> Card:
-    """Turn wizard answers into a card."""
-    concept = a.concept.strip().rstrip(".")
-    desc = [_identity(a), f"{{{{char}}}}: {concept}." if concept else ""]
-    if a.appearance.strip():
-        desc.append("Appearance: " + _sentence(a.appearance))
-    if a.backstory.strip():
-        desc.append("Background: " + _sentence(a.backstory))
-    if a.genre:
-        desc.append(f"The story is set {_join(a.genre)}.")
-    pers = []
-    if a.temperament:
-        pers.append(f"Temperament: {_join(a.temperament)}.")
-    if a.values:
-        pers.append(f"Values: {_join(a.values)}.")
-    if a.fear:
-        pers.append(f"Deepest fear: {_join(a.fear)}.")
-    if a.speech:
-        pers.append(f"Speech: {_join(a.speech)}.")
-    if a.likes.strip():
-        pers.append("Likes and dislikes: " + _sentence(a.likes))
-    scen = []
-    if a.relationship:
-        scen.append(f"{{{{char}}}} and {{{{user}}}}: {_join(a.relationship)}.")
-    if a.history.strip():
-        scen.append(_sentence(a.history))
-    if a.place.strip():
-        scen.append(f"Scene: {a.place.strip().rstrip('.')}.")
-    if a.content == "mature":
-        scen.append(
-            "An adult story; in the present, both are adults, and so is everyone else "
-            "in it, background people included (if they study, it is at university)."
-        )
-        if a.themes:
-            scen.append(f"Themes the story explores: {_join(a.themes)}.")
+    """Turn wizard answers into a card: the user's own words, nothing added."""
+    desc = [_identity(a), _sentence(a.who)]
     card = Card(
         name=a.name.strip(),
         description=" ".join(d for d in desc if d),
-        personality="\n".join(pers),
-        scenario=" ".join(scen),
-        mes_example=f"<START>\n{{{{char}}}}: {a.example.strip()}" if a.example.strip() else "",
+        scenario=_sentence(a.start),
         tags=["custom", "mature"] if a.content == "mature" else ["custom"],
     )
     set_card_content(card, a.content)
@@ -265,13 +145,14 @@ MAX_EXAMPLES = 2
 
 FIELD_TASKS = {
     "first_mes": (
-        "Write {{char}}'s opening message for a one-on-one roleplay chat with {{user}}. "
-        '80–160 words, written by {{char}} in the first person (I, me, my); "you" is '
-        "{{user}}. Set the scene with concrete sensory details (place, light, sound, smell). "
-        "Physical actions go in *asterisks*; speech is plain text. Show {{char}}'s personality "
-        "through behaviour and voice. Describe only what {{char}} does, says and notices: "
-        "never what {{user}} does, thinks or feels. Keep the language natural even if "
-        "{{char}}'s style is colourful. End at a moment {{user}} can easily respond to."
+        # Short and plain: the model copies the opening's length and style for the whole
+        # chat (a long, scenic opening gave long replies about the same moment).
+        "Write {{char}}'s opening message for a one-on-one roleplay chat with {{user}}: "
+        "2 to 4 sentences, under 70 words. It starts in the situation the sheet's \"How the "
+        'story begins" describes, and takes nothing else for granted about {{char}} and '
+        "{{user}}: no shared past, plans or arrangement the sheet doesn't give. Physical "
+        "actions go in *asterisks*; speech is plain text. Only what {{char}} does and says, "
+        "not what {{user}} does or feels. End at a moment {{user}} can easily respond to."
     ),
     "mes_example": (
         "Write two short example exchanges that show {{char}}'s voice and personality. "
@@ -294,14 +175,13 @@ def field_prompt(card: Card, field: str) -> list[ChatMessage]:
             ("Name", card.name),
             ("Description", card.description),
             ("Personality", card.personality),
-            ("Scenario", card.scenario),
+            ("How the story begins", card.scenario),
         )
         if value.strip()
     )
     task = FIELD_TASKS[field]
     mature = (
-        " This character is for adult (18+) fiction: a sensual, mature tone is welcome "
-        "where it fits. Everyone is an adult in the present of the story."
+        " This character is for adult (18+) fiction; everyone in it is an adult."
         if card_content(card) == "mature"
         else ""
     )

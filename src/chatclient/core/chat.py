@@ -609,21 +609,28 @@ class ChatService:
             history = branch[-500:]
         else:
             history = self.store.branch(last.id, limit=500)
+        after: list[str] = []  # wishes, not facts: behind the message, read last
         if last.role == "user":
             if gap := self._time_gap_note(last):
                 background.append(gap)
             if note := self.note():
-                background.append(f"{self.user_name()}'s note: {note}")
+                # The user's own words for the story. Inside "Background" it read as a
+                # fact nobody asked for, and the character did the opposite; without
+                # "outside the story" the character heard it and answered it.
+                after.append(f"[{self.user_name()}'s note, outside the story: {note}]")
             if line := self.card_note():
-                background.append(line)
+                after.append(f"[Outside the story: {line}]")
+        # No calendar date in a story: characters brought the year and weekday into the
+        # scene, and the story keeps its own time.
         return build_context(
             system,
             history,
             budget,
-            today,
+            None if self.character() is not None else today,
             background="\n\n".join(background) or None,
             story=story,
             user_name=self.user_name(),
+            after="\n".join(after) or None,
         )
 
     def _time_gap_note(self, user_msg: Message) -> str:

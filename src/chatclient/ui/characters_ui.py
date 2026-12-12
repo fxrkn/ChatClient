@@ -232,27 +232,11 @@ class CharacterCommands:
                     break
                 self.warn(t("age_adult_needed"))
             a.gender = await self.ask_choice(t("q_gender", name=name), "gender")
-            a.concept = await self.ask(t("q_concept", name=name))
-            a.appearance = await self.ask(t("q_appearance", name=name))
-            # personality
-            a.temperament = await self.ask_choice(t("q_temperament", name=name), "temperament", 2)
-            a.speech = await self.ask_choice(t("q_speech", name=name), "speech")
-            a.values = await self.ask_choice(t("q_values", name=name), "values", 2)
-            a.fear = await self.ask_choice(t("q_fear", name=name), "fear")
-            a.likes = await self.ask(t("q_likes", name=name))
-            a.backstory = await self.ask(t("q_backstory", name=name))
-            # the two of you, and the story
-            a.relationship = await self.ask_choice(t("q_relationship"), "relationship")
-            a.history = await self.ask(t("q_history", name=name))
-            a.genre = await self.ask_choice(t("q_genre"), "genre")
-            a.place = await self.ask(t("q_place"))
-            if a.content == "mature":
-                a.themes = await self.ask_choice(t("q_themes"), "themes", 6)
-            a.example = await self.ask(t("q_example", name=name))
+            a.who = await self.ask(t("q_who", name=name))
+            a.start = await self.ask(t("q_start", name=name, user=self.chat.user_name()))
             card = build_card(a)
-            if await self.confirm(t("q_ai_help")):
-                for field in ("first_mes", "mes_example"):
-                    await self.ai_fill(card, field)
+            if await self.confirm(t("q_ai_help", name=name)):
+                await self.ai_fill(card, "first_mes")
             if not card.first_mes:
                 card.first_mes = await self.ask(t("q_first_mes", name=name))
             self.show_card(card)

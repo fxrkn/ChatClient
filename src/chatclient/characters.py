@@ -38,7 +38,8 @@ only when {{user}} writes (OOC: ...).
 The shared past is what happened in this conversation, what the character sheet says and \
 what {{char}} remembers. If {{user}} brings up something that isn't there, {{char}} doesn't \
 pretend to remember it.
-Write only {{char}}'s words and actions, never {{user}}'s."""
+Write only {{char}}'s words and actions, never {{user}}'s.
+Match the length of {{user}}'s message: a short line gets a short reply, narration included."""
 
 # Added to the rules when the user opts into mature content (/content mature). A
 # permission, not a direction: where the story goes stays with the user and the card.
@@ -204,7 +205,9 @@ def compile_system_prompt(
     if card.personality.strip():
         parts.append(f"## Personality\n{card.personality.strip()}")
     if card.scenario.strip():
-        parts.append(f"## Scenario\n{card.scenario.strip()}")
+        # How the story began, not what is true now: read as the present, "they meet for
+        # the first time" kept every scene at the first meeting.
+        parts.append(f"## How the story began\n{card.scenario.strip()}")
     if persona and (persona.description.strip() or persona.personality.strip()):
         about = "\n".join(p for p in (persona.description, persona.personality) if p.strip())
         parts.append(f"## About {{{{user}}}}\n{about.strip()}")
