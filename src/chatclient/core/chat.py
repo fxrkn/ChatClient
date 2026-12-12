@@ -63,10 +63,6 @@ CONTINUE_NOTE = (
     "what you already wrote, and do not add any preface; write only the continuation.]"
 )
 
-# The reply is started with this on local servers (Ollama continues an assistant turn),
-# so the model thinks before it writes: asked by a rule alone, small models skipped it.
-THINK_PREFILL = "<think>\n"
-
 # Stop reasons providers use when they block or decline a reply (lower-cased).
 REFUSAL_STOPS = {"refusal", "content_filter", "safety", "prohibited_content", "blocklist", "spii"}
 
@@ -637,20 +633,7 @@ class ChatService:
             user_name=self.user_name(),
             after="\n".join(after) or None,
         )
-        if last.role == "user" and self._prefill_thinking(ref):
-            ctx.messages.append(ChatMessage("assistant", THINK_PREFILL))
         return ctx
-
-    def _prefill_thinking(self, ref: ModelRef) -> bool:
-        """Start a character's reply with <think> on Ollama, unless the model's own
-        reasoning is switched on there (it thinks already)."""
-        pc = self.config.providers.get(ref.provider)
-        return (
-            self.character() is not None
-            and pc is not None
-            and pc.type == "ollama"
-            and pc.think is not True
-        )
 
     def _time_gap_note(self, user_msg: Message) -> str:
         """A fact for the character when the user comes back after a while ("it has been
@@ -764,12 +747,6 @@ class ChatService:
         try:
             for attempt in range(2):
                 think = ThinkFilter()  # hides inline <think>…</think> reasoning
-                if (
-                    messages
-                    and messages[-1].role == "assistant"
-                    and (messages[-1].content == THINK_PREFILL)
-                ):
-                    think.feed(THINK_PREFILL)  # the reply goes on from inside the tag
                 try:
                     async for ev in provider.stream_chat(ref.model, messages, params):
                         visible = think.feed(ev.text) if ev.text else ""
