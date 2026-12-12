@@ -96,9 +96,16 @@ class ThinkFilter:
                 self.buf = self.buf[i + len(self.CLOSE) :]
                 self.inside = False
             else:
+                # A stray closing tag (the model closed its thinking twice) is dropped;
+                # only before the next opening tag, whose own closing tag must stay.
+                j = self.buf.find(self.OPEN)
+                head, tail = (self.buf, "") if j < 0 else (self.buf[:j], self.buf[j:])
+                self.buf = head.replace(self.CLOSE, "") + tail
                 i = self.buf.find(self.OPEN)
                 if i < 0:
-                    keep = self._partial(self.buf, self.OPEN)
+                    keep = max(
+                        self._partial(self.buf, self.OPEN), self._partial(self.buf, self.CLOSE)
+                    )
                     out.append(self.buf[: len(self.buf) - keep])
                     self.buf = self.buf[len(self.buf) - keep :]
                     break
@@ -116,6 +123,18 @@ class ThinkFilter:
             return self._visible(rest)
         rest, self.buf = ("" if self.inside else self.buf), ""
         return self._visible(rest)
+
+    @staticmethod
+    def drop_echo(text: str) -> str:
+        """``text`` once if it is the same reply written twice (seen after a model closed
+        its thinking a second time and started over)."""
+        t = text.strip()
+        mid = len(t) // 2
+        for k in range(max(1, mid - 4), min(len(t), mid + 5)):
+            first, second = t[:k].strip(), t[k:].strip()
+            if first and first == second:
+                return first
+        return text
 
     def _visible(self, text: str) -> str:
         if not self.started:

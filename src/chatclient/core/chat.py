@@ -764,8 +764,10 @@ class ChatService:
         try:
             for attempt in range(2):
                 think = ThinkFilter()  # hides inline <think>…</think> reasoning
-                if messages and messages[-1].role == "assistant" and (
-                    messages[-1].content == THINK_PREFILL
+                if (
+                    messages
+                    and messages[-1].role == "assistant"
+                    and (messages[-1].content == THINK_PREFILL)
                 ):
                     think.feed(THINK_PREFILL)  # the reply goes on from inside the tag
                 try:
@@ -783,6 +785,9 @@ class ChatService:
                         take(tail)
                         yield StreamEvent(tail)
                     result.thought = think.thought.strip()
+                    if (once := ThinkFilter.drop_echo(result.text)) != result.text:
+                        parts[:] = [once]  # the reply written twice: keep it once
+                        result.text = once
                     break
                 except ProviderError as e:
                     # Retry once on transient failures, but never after text was shown.
