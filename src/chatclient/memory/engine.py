@@ -17,6 +17,7 @@ Per turn (code only, milliseconds; no model call, so a reply never waits for mem
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from collections import defaultdict
@@ -52,6 +53,8 @@ log = logging.getLogger(__name__)
 STRUGGLING_AFTER = 3  # failed memory jobs in a row before the user is told
 LAST_OK_KEY = "memory_last_ok"  # when a memory job last succeeded
 CURSOR_KEY = "memory_cursor:{session}"
+NOW_KEY = "now:{session}"  # {"after": message id, "text": the moment the story is in}
+NOW_LINES = 6  # the latest messages the "now" note is written from
 MAX_ATTEMPTS = 3
 MAX_PASS_MESSAGES = 30  # a long backlog is condensed from its most recent part
 MAX_LINE_CHARS = 1200  # very long messages are shortened in prompts
@@ -243,6 +246,8 @@ class MemoryEngine:
         if not self.cfg.enabled or session.private or session.head_message_id is None:
             return []
         queued: list[str] = []
+        if session.character_id is not None and self.repo.enqueue(session.id, "now"):
+            queued.append("now")
         if self.embedder and self.repo.enqueue(None, "index"):
             queued.append("index")
         branch = self.store.branch(session.head_message_id)
@@ -298,7 +303,7 @@ class MemoryEngine:
             self.repo.fail_job(job.id, f"{type(e).__name__}: {e}", None, True)
         else:
             self.repo.finish_job(job.id)
-            if job.kind != "index":
+            if job.kind not in ("index", "now"):  # a short note says nothing of memory work
                 self.failures = 0
                 self.store.kv_set(LAST_OK_KEY, to_iso(utcnow()))  # older errors are stale
             if job.kind != "index" and self.embedder is not None:
@@ -339,7 +344,9 @@ class MemoryEngine:
         if session is None or session.private or session.head_message_id is None:
             return
         ref = self.utility_ref(session)
-        if job.kind == "memory_pass":
+        if job.kind == "now":
+            await self._now(session, ref)
+        elif job.kind == "memory_pass":
             await self._memory_pass(session, ref)
         elif job.kind == "segment":
             await self._segment(session, ref)
@@ -366,6 +373,35 @@ class MemoryEngine:
         self.semantic = "ready"
         if len(batch) >= INDEX_BATCH:
             self.repo.enqueue(None, "index")  # more to do: continue in the next job
+
+    async def _now(self, session: Session, ref: ModelRef) -> None:
+        """Write down the moment the story is in (one or two plain sentences)."""
+        assert session.head_message_id is not None
+        branch = self.store.branch(session.head_message_id)
+        recent = [m for m in branch if m.role in ("user", "assistant")][-NOW_LINES:]
+        if not recent:
+            return
+        char, user = self.names(session)
+        previous = self.now_text(session, {m.id for m in branch})
+        raw = await self._complete(
+            ref, tasks.now_prompt(char, user, previous, self._lines(session, recent)), 160
+        )
+        text = tasks.clean_now(raw)
+        if not text:
+            raise ValueError("the model wrote nothing about the current moment")
+        self.store.kv_set(
+            NOW_KEY.format(session=session.id),
+            json.dumps({"after": recent[-1].id, "text": text}, ensure_ascii=False),
+        )
+
+    def now_text(self, session: Session, branch_ids: set[int]) -> str:
+        """The latest "now" note, if it was written on this branch (not after an /undo)."""
+        raw = self.store.kv_get(NOW_KEY.format(session=session.id))
+        try:
+            data = json.loads(raw) if raw else {}
+        except ValueError:
+            return ""
+        return str(data.get("text") or "") if data.get("after") in branch_ids else ""
 
     async def _memory_pass(self, session: Session, ref: ModelRef) -> None:
         assert session.head_message_id is not None
@@ -615,9 +651,11 @@ class MemoryEngine:
             cands = await self.candidates(session, text, branch, visible, context=previous[-600:])
             rec = self._select(session, cands, in_known)
         self.repo.mark_used([m.id for m in rec.memories])
-        return MemoryContext(
-            story=story, recall=rec, background=self.format_recall(session, rec), known=known
-        )
+        background = self.format_recall(session, rec)
+        now = self.now_text(session, {m.id for m in branch}) if text else ""
+        if now and session.character_id is not None:
+            background = f"Right now: {now}" + (f"\n\n{background}" if background else "")
+        return MemoryContext(story=story, recall=rec, background=background, known=known)
 
     def known(self, session: Session) -> tuple[str, set[str]]:
         """What the character always has in mind, for the system prompt: how long the two

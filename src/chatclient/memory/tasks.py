@@ -268,6 +268,31 @@ contradicting value must be recorded under the same key)."""
     return [ChatMessage("system", SYSTEM), ChatMessage("user", task)]
 
 
+def now_prompt(
+    char: str, user: str, previous: str, lines: Sequence[tuple[str, str, str]]
+) -> list[ChatMessage]:
+    """The moment the story is in, in plain words (no JSON: nothing to break). The card
+    only says how the story began; without this the character kept acting as if it were
+    still the opening scene."""
+    task = f"""Where things stood before: {previous or "(nothing yet: the story has just begun)"}
+
+Latest part of the conversation between {char} and {user}:
+{transcript(lines)}
+
+Describe the moment the story is in now, in one or two short sentences: where {char} and
+{user} are, what they are doing, how they are placed (apart, side by side, touching), and
+how well they know each other (just met, friends, a couple…). Only what is true now; nothing
+about what should happen next. Output only the sentences."""
+    return [ChatMessage("system", SYSTEM), ChatMessage("user", task)]
+
+
+def clean_now(text: str) -> str:
+    """One or two sentences, no labels or quotes around them."""
+    text = re.sub(r"^\s*(now|current moment|moment)\s*:\s*", "", text.strip(), flags=re.I)
+    text = " ".join(text.strip().strip('"').split())
+    return text[:400]
+
+
 # ── dates for /day ──────────────────────────────────────────────────────────
 
 

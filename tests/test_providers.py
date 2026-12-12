@@ -269,7 +269,10 @@ def test_think_filter_handles_split_tags():
     g = ThinkFilter()
     assert g.feed("plain text") + g.flush() == "plain text"
     h = ThinkFilter()
-    assert h.feed("<think>never closed") + h.flush() == ""
+    # never closed and nothing shown: the reply was written inside the tag; keep it
+    assert h.feed("<think>never closed") + h.flush() == "never closed"
+    h = ThinkFilter()
+    assert h.feed("<think>plan</think>Hi.") + h.flush() == "Hi." and h.thought == "plan"
 
 
 @respx.mock

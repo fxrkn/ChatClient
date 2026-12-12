@@ -32,7 +32,9 @@ def _unindexed_where(owner_type: str) -> str:
     return sql
 
 
-JOB_PRIORITY = {"index": 0, "memory_pass": 1, "segment": 2, "day": 2, "synopsis": 3}
+# "now" is queued before the memory pass, so it runs first of the two: the next reply
+# needs it, and it is one short request
+JOB_PRIORITY = {"index": 0, "now": 1, "memory_pass": 1, "segment": 2, "day": 2, "synopsis": 3}
 
 
 @dataclass

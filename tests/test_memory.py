@@ -195,9 +195,10 @@ async def drain(agen):
 async def test_memory_pass_extracts_memories_and_entities(mem):
     chat, engine, calls, _briefs = mem
     await drain(chat.send("We found a chart in the lighthouse!", TurnResult()))
-    assert engine.repo.job_stats() == {}  # one reply: not due yet (every_exchanges=2)
+    # one reply: only the "now" note; the memory pass is not due yet (every_exchanges=2)
+    assert engine.repo.job_stats() == {"pending": 1}
     await drain(chat.send("I take my tea without sugar, by the way.", TurnResult()))
-    assert engine.repo.job_stats().get("pending") == 1
+    assert engine.repo.job_stats().get("pending") == 2
     assert await engine.run_all() >= 1
     scope = engine.scope(chat.require_session())
     contents = [m.content for m in engine.repo.list_memories(scope)]

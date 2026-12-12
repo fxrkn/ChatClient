@@ -66,7 +66,8 @@ async def test_no_scene_is_recorded(mem):
     assert "scene" not in tasks.PASS_SCHEMA["properties"]
     assert not hasattr(chat.refresh(), "scene")
     await say(chat, "hi")
-    assert seen[-1][0] == "hi"  # the history shows the scene; nothing else is sent
+    # no scene record, only the moment in plain words, next to the untouched message
+    assert seen[-1][0].endswith("\n\nhi") and "Right now:" in seen[-1][0]
 
 
 # ── structured output ───────────────────────────────────────────────────────

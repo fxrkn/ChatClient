@@ -165,6 +165,21 @@ async def test_the_users_note_goes_with_every_message_until_cleared(env):
     assert "'s note" not in calls[-1][-1].content
 
 
+async def test_the_moment_is_written_after_a_reply_and_sent_with_the_next_message(env):
+    chat, engine, calls = env
+    await say(chat, "hello")
+    assert len(calls) == 1  # the reply only; the note is written in the background
+    await engine.run_all()
+    asked = next(c for c in calls if "Describe the moment" in c[-1].content)
+    assert "Ali: hello" in asked[-1].content and "what should happen next" in asked[-1].content
+    await say(chat, "and now?")
+    assert calls[-1][-1].content.startswith(f"{BACKGROUND}\nRight now: ok]")
+    chat.undo()
+    chat.undo()  # back past the reply the note was written after
+    await say(chat, "hi again")  # a note written on an undone branch is not used
+    assert "Right now:" not in calls[-1][-1].content
+
+
 async def test_a_private_chat_gets_no_memory(env):
     chat, engine, calls = env
     engine.repo.add_memory(engine.scope(chat.require_session()), "Ali brought a red kite.")

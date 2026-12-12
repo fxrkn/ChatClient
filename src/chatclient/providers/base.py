@@ -72,6 +72,7 @@ class ThinkFilter:
         self.buf = ""
         self.inside = False
         self.started = False  # any visible text emitted yet
+        self.thought = ""  # what was hidden (kept with the reply, for /prompt)
 
     @staticmethod
     def _partial(s: str, tag: str) -> int:
@@ -88,8 +89,10 @@ class ThinkFilter:
                 i = self.buf.find(self.CLOSE)
                 if i < 0:
                     keep = self._partial(self.buf, self.CLOSE)
+                    self.thought += self.buf[: len(self.buf) - keep]
                     self.buf = self.buf[len(self.buf) - keep :] if keep else ""
                     break
+                self.thought += self.buf[:i]
                 self.buf = self.buf[i + len(self.CLOSE) :]
                 self.inside = False
             else:
@@ -105,6 +108,12 @@ class ThinkFilter:
         return self._visible("".join(out))
 
     def flush(self) -> str:
+        if self.inside and not self.started:
+            # Never closed and nothing shown: a model asked to think first sometimes
+            # writes its whole reply inside the tag. Better that than an empty reply.
+            rest, self.thought = self.thought + self.buf, ""
+            self.buf, self.inside = "", False
+            return self._visible(rest)
         rest, self.buf = ("" if self.inside else self.buf), ""
         return self._visible(rest)
 
