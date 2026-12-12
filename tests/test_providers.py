@@ -275,11 +275,9 @@ def test_think_filter_handles_split_tags():
     assert h.feed("<think>plan</think>Hi.") + h.flush() == "Hi." and h.thought == "plan"
     # closed twice, the reply written again after the stray tag (split across chunks)
     h = ThinkFilter()
-    out = h.feed("<think>plan</think>*Nods.* Seven fifty.\n</th") + h.feed(
-        "ink>\n*Nods.* Seven fifty."
-    )
+    out = h.feed("<think>plan</think>*Nods.* Sure.\n</th") + h.feed("ink>\n*Nods.* Sure.")
     out += h.flush()
-    assert "</" not in out and ThinkFilter.drop_echo(out) == "*Nods.* Seven fifty."
+    assert "</" not in out and ThinkFilter.drop_echo(out) == "*Nods.* Sure."
     assert ThinkFilter.drop_echo("Hi. Hi there.") == "Hi. Hi there."  # not a repeat
 
 
