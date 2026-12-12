@@ -380,7 +380,7 @@ class MemoryEngine:
             char, user, self.repo.recent_contents(scope),
             self._lines(session, new), self.repo.fact_keys(scope),
         )  # fmt: skip
-        raw = await self._complete(ref, prompt, max_tokens=1000, schema=tasks.PASS_SCHEMA)
+        raw = await self._complete(ref, prompt, max_tokens=1200, schema=tasks.PASS_SCHEMA)
         if not raw.strip():
             raise ValueError(
                 "the model returned no text (a reasoning model may have spent its budget "
@@ -388,6 +388,8 @@ class MemoryEngine:
             )
         result = tasks.parse_pass(raw)
         if result is None:
+            # What the model wrote, so the cause can be seen (it never was before).
+            log.warning("unreadable memory notes from %s: %r", ref, raw[:3000])
             raise ValueError("the model's memory notes were unreadable")
         last = new[-1]
         for item in result.memories:

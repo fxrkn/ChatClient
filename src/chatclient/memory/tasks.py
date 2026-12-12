@@ -69,17 +69,20 @@ _STR = {"type": "string"}
 # Every field is required and the optional ones may be null. Under an enforced shape a
 # small model skips optional fields (no fact key was ever written), and a string-only
 # field can't say "none", so it got "null (no time given, let's use…)" instead.
-_STR_OR_NULL = {"type": ["string", "null"]}
+_STR_OR_NULL = {"type": ["string", "null"], "maxLength": 60}
 
 PASS_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "memories": {
             "type": "array",
+            # Bounded: unbounded, a small model ran on until the token limit cut the JSON
+            # off and the whole turn's memories were lost.
+            "maxItems": 6,
             "items": {
                 "type": "object",
                 "properties": {
-                    "content": _STR,
+                    "content": {"type": "string", "maxLength": 300},
                     "kind": {"type": "string", "enum": ["event", "fact", "preference",
                                                         "relationship", "plan", "place"]},
                     "importance": {"type": "integer", "minimum": 1, "maximum": 5},
@@ -150,10 +153,51 @@ class PassResult(BaseModel):
     memories: list[MemoryItem] = Field(default_factory=list)
 
 
+def _complete_objects(text: str) -> list[dict[str, Any]]:
+    """The whole ``{...}`` items of a ``"memories": [`` array that was cut off: what came
+    before the cut is still good."""
+    start = text.find("[", max(text.find('"memories"'), 0))
+    if start < 0:
+        return []
+    out: list[dict[str, Any]] = []
+    depth, in_str, escape, begin = 0, False, False, -1
+    for i in range(start + 1, len(text)):
+        ch = text[i]
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                begin = i
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                try:
+                    obj = json.loads(text[begin : i + 1])
+                except ValueError:
+                    continue
+                if isinstance(obj, dict):
+                    out.append(obj)
+        elif ch == "]" and depth == 0:
+            break
+    return out
+
+
 def parse_pass(text: str) -> PassResult | None:
     data = parse_json(text)
     if data is None:
-        return None
+        salvaged = _complete_objects(text)
+        if not salvaged:
+            return None
+        data = {"memories": salvaged}
     items = []
     for raw in data.get("memories") or []:
         if isinstance(raw, str):

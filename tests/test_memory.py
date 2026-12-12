@@ -51,6 +51,19 @@ def test_parse_pass_tolerates_fences_trailing_commas_and_loose_values():
     assert parse_pass("[1, 2]") is None
 
 
+def test_memory_notes_cut_off_by_the_token_limit_keep_their_whole_items():
+    raw = (
+        '{"memories": [{"content": "Ali moved to Bristol.", "kind": "fact", "said_by": "Ali"}, '
+        '{"content": "Ali has a cat {called} \\"Snow\\".", "kind": "fact"}, '
+        '{"content": "Ali likes long wal'
+    )
+    res = parse_pass(raw)
+    assert [m.content for m in res.memories] == [
+        "Ali moved to Bristol.", 'Ali has a cat {called} "Snow".',
+    ]  # fmt: skip
+    assert parse_pass('{"memories": [{"content": "cut') is None  # nothing whole: unreadable
+
+
 def test_parse_dates_is_forgiving():
     raw = ["2026-11-12", {"from": "2026-11-09", "to": "bad"}, {"from": "2026-11-05", "to": "2026-11-01"}]  # fmt: skip
     assert parse_dates(raw) == [("2026-11-12", "2026-11-12"), ("2026-11-01", "2026-11-05")]
