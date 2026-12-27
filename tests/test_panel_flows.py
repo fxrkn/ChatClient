@@ -17,6 +17,7 @@ from chatclient.keys import KeyStore
 from chatclient.providers.echo import EchoProvider
 from chatclient.providers.registry import ProviderRegistry
 from chatclient.ui import panel as panel_mod
+from chatclient.ui.reader import plain
 from chatclient.ui.repl import LAYOUT_KEY
 from test_panel import make_repl, until
 
@@ -67,8 +68,10 @@ async def running_panel(chat, tmp_path, monkeypatch, output=None):
 
 
 def flat(view):
-    """The chat text with line wrapping undone."""
-    return " ".join(view.log.text.split())
+    """Everything on screen, with line wrapping undone: the chat, and beside it what a
+    command printed."""
+    page = "\n".join(view.page.lines) if view.page else ""
+    return " ".join(plain(f"{view.log.text}\n{view._notice_text()}\n{page}").split())
 
 
 async def answer(view, send, text):
@@ -81,45 +84,32 @@ async def answer(view, send, text):
     return question
 
 
-async def test_char_wizard_runs_in_the_box_and_saves(chat, tmp_path, monkeypatch):
-    async with running_panel(chat, tmp_path, monkeypatch) as (view, repl, send):
+async def test_a_character_is_made_in_front_of_the_panel(chat, tmp_path, monkeypatch):
+    async with running_panel(chat, tmp_path, monkeypatch) as (view, _repl, send):
         await send("/char new")
-        asked = [await answer(view, send, "Kai")]  # name
-        for text in ["", "", ""]:  # content, age, gender skipped
-            asked.append(await answer(view, send, text))
-        asked.append(await answer(view, send, "a ferry pilot"))  # who
-        asked.append(await answer(view, send, ""))  # how it starts: skipped
-        asked.append(await answer(view, send, "n"))  # no AI help
-        asked.append(await answer(view, send, "*Waves.* Ahoy."))  # opening scene
-        asked.append(await answer(view, send, "y"))  # save
-        asked.append(await answer(view, send, "n"))  # don't start now
+        await until(lambda: view.app._running_in_terminal)
+        for text in ("Kai", "", "", "", "a ferry pilot", "", "*Waves.* Ahoy."):
+            await send(text)
+        await send("\x1b[B")  # save, without starting
         await until(lambda: not view.is_busy())
-        assert not view.question
-        assert all(asked) and asked[0] == repl.t("q_name")
-        assert asked[1].startswith(repl.t("q_content", name="Kai")[:20])
+        assert "Created Kai" in flat(view)
+        await send("hello again")  # the panel is back
+        await until(lambda: "hello again" in flat(view) and not view.is_busy())
     kai = chat.store.find_character("kai")
-    assert kai is not None
     assert kai.card.first_mes == "*Waves.* Ahoy."
     assert kai.card.description == "A ferry pilot."
-    assert chat.require_session().character_id != kai.id  # "n": not started
+    assert chat.require_session().character_id != kai.id
 
 
-async def test_ctrl_c_on_a_question_aborts_the_wizard_and_the_panel_lives(
-    chat, tmp_path, monkeypatch
-):
+async def test_a_cancelled_character_leaves_the_panel_as_it_was(chat, tmp_path, monkeypatch):
     async with running_panel(chat, tmp_path, monkeypatch) as (view, repl, send):
         await send("/char new")
-        await answer(view, send, "Sam")
-        await until(lambda: bool(view.question))  # content question
-        send.raw("half an ans")
-        await until(lambda: view.input.text == "half an ans")
-        send.raw("\x03")
+        await until(lambda: view.app._running_in_terminal)
+        send.raw("Sam\x03\x03")
         await until(lambda: repl.t("aborted") in flat(view) and not view.is_busy())
-        assert not view.question and view.input.text == ""
-        assert chat.store.find_character("sam") is None  # nothing saved
+        assert view.input.text == "" and chat.store.find_character("sam") is None
         await send("hello again")
         await until(lambda: "hello again" in flat(view) and not view.is_busy())
-        assert chat.history()[-1].content.endswith("hello again")
 
 
 @respx.mock
@@ -180,7 +170,7 @@ async def test_ctrl_c_stops_a_streaming_reply_and_keeps_the_partial_text(
         send.raw("\x03")
         await until(lambda: repl.t("cancelled") in flat(view) and not view.is_busy())
         assert "word3" in reply() and "word59" not in reply()
-        await send("/help")  # still alive
+        await send("/help all")  # still alive
         await until(lambda: "/layout" in flat(view) and not view.is_busy())
 
 

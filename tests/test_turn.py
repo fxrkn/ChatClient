@@ -1,19 +1,15 @@
 """One turn, as the model receives it: a stable system prompt,
-the history verbatim, and only facts next to the user's untouched message. No model
-is asked anything before the reply."""
-
-from datetime import timedelta
+the history verbatim, and only facts next to the user's untouched message."""
 
 import pytest
 
 from chatclient.characters import Card
-from chatclient.config import Config, MemoryConfig, ProviderConfig
+from chatclient.config import Config, MemoryConfig, ModelsConfig, ProviderConfig
 from chatclient.core.chat import ChatService, TurnResult
 from chatclient.memory.engine import MemoryEngine
 from chatclient.providers.base import StreamEvent
 from chatclient.providers.echo import EchoProvider
 from chatclient.providers.registry import ProviderRegistry
-from chatclient.timeutil import to_iso, utcnow
 
 BACKGROUND = "[Background, not part of Ali's message:"
 
@@ -24,14 +20,15 @@ def env(store, monkeypatch):
 
     async def model(self, model, messages, params):
         calls.append(list(messages))
-        if "Return ONLY a JSON object" in messages[-1].content:
-            yield StreamEvent(text='{"memories": []}')
+        if model == "pick":  # the selector always wants the first note
+            yield StreamEvent(text='{"notes": [1]}')
         else:
             yield StreamEvent(text="ok")
 
     monkeypatch.setattr(EchoProvider, "stream_chat", model)
     config = Config(
-        memory=MemoryConfig(),
+        models=ModelsConfig(selector="echo:pick"),
+        memory=MemoryConfig(embeddings="off"),
         providers={
             "ollama": ProviderConfig(type="ollama", base_url="http://localhost:11434"),
             "lan": ProviderConfig(type="openai_compat", base_url="http://127.0.0.1:5000/v1"),
@@ -54,18 +51,23 @@ async def say(chat, text):
     return r
 
 
-async def test_one_model_call_per_turn(env):
+async def test_one_small_call_before_the_reply_when_notes_dont_fit(env, monkeypatch):
     chat, engine, calls = env
-    engine.scope(chat.require_session())
-    engine.repo.add_memory(engine.scope(chat.require_session()), "Ali brought a red kite.")
+    await say(chat, "Hello.")
+    assert len(calls) == 1  # no notes: nothing to pick from
+    engine.notes.add(engine.scope(chat.require_session()), "Ali brought a red kite.")
     await say(chat, "Do you remember the kite?")
-    assert len(calls) == 1  # the reply; memory work waits for the background
+    assert len(calls) == 2  # it goes along anyway: nothing to pick
+    monkeypatch.setattr("chatclient.memory.engine.NOTES_SHARE", 0)  # no note fits
+    await say(chat, "Do you remember the kite?")
+    assert len(calls) == 4
 
 
-async def test_the_users_message_reaches_the_model_untouched(env):
+async def test_the_users_message_reaches_the_model_untouched(env, monkeypatch):
+    monkeypatch.setattr("chatclient.memory.engine.NOTES_SHARE", 0)  # no note fits
     chat, engine, calls = env
     scope = engine.scope(chat.require_session())
-    engine.repo.add_memory(scope, "Ali brought a red kite to the beach.", day="2026-11-01")
+    engine.notes.add(scope, "Ali brought a red kite to the beach.", day="2026-11-01")
     await say(chat, "Do you remember the kite?")
     last = calls[-1][-1]
     assert last.role == "user" and last.content.endswith("\n\nDo you remember the kite?")
@@ -74,9 +76,10 @@ async def test_the_users_message_reaches_the_model_untouched(env):
     assert chat.last_user_message().content == "Do you remember the kite?"  # stored clean
 
 
-async def test_the_background_rides_only_on_the_newest_message(env):
+async def test_the_background_rides_only_on_the_newest_message(env, monkeypatch):
+    monkeypatch.setattr("chatclient.memory.engine.NOTES_SHARE", 0)  # no note fits
     chat, engine, calls = env
-    engine.repo.add_memory(engine.scope(chat.require_session()), "Ali brought a red kite.")
+    engine.notes.add(engine.scope(chat.require_session()), "Ali brought a red kite.")
     await say(chat, "Do you remember the kite?")
     await say(chat, "And the kite again?")
     sent = calls[-1]
@@ -101,19 +104,6 @@ def test_the_cards_own_note_is_used_on_every_model(env):
     char.card.post_history_instructions = "{{char}} speaks in short sentences."
     chat.store.update_character(char.id, char.card)
     assert chat.card_note() == "Mira speaks in short sentences."
-
-
-async def test_a_long_break_is_told_as_a_fact(env):
-    chat, _engine, calls = env
-    await say(chat, "good night")
-    first = chat.last_user_message()
-    old = to_iso(utcnow() - timedelta(days=3))
-    chat.store.conn.execute("UPDATE messages SET created_at=? WHERE id=?", (old, first.id))
-    reply = chat.last_reply()
-    chat.store.conn.execute("UPDATE messages SET created_at=? WHERE id=?", (old, reply.id))
-    await say(chat, "morning!")
-    last = calls[-1][-1].content
-    assert "3 days ago" in last and last.endswith("morning!")
 
 
 def test_the_system_prompt_is_calm_and_has_no_hidden_notes(env):
@@ -165,24 +155,9 @@ async def test_the_users_note_goes_with_every_message_until_cleared(env):
     assert "'s note" not in calls[-1][-1].content
 
 
-async def test_the_moment_is_written_after_a_reply_and_sent_with_the_next_message(env):
-    chat, engine, calls = env
-    await say(chat, "hello")
-    assert len(calls) == 1  # the reply only; the note is written in the background
-    await engine.run_all()
-    asked = next(c for c in calls if "Describe the moment" in c[-1].content)
-    assert "Ali: hello" in asked[-1].content and "what should happen next" in asked[-1].content
-    await say(chat, "and now?")
-    assert calls[-1][-1].content.startswith(f"{BACKGROUND}\nRight now: ok]")
-    chat.undo()
-    chat.undo()  # back past the reply the note was written after
-    await say(chat, "hi again")  # a note written on an undone branch is not used
-    assert "Right now:" not in calls[-1][-1].content
-
-
 async def test_a_private_chat_gets_no_memory(env):
     chat, engine, calls = env
-    engine.repo.add_memory(engine.scope(chat.require_session()), "Ali brought a red kite.")
+    engine.notes.add(engine.scope(chat.require_session()), "Ali brought a red kite.")
     chat.set_private(True)
     await say(chat, "Do you remember the kite?")
     assert "red kite" not in calls[-1][-1].content

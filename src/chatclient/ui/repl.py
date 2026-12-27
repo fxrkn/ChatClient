@@ -9,7 +9,7 @@ import shlex
 import signal
 import sys
 import time
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
 from typing import TYPE_CHECKING, Any
 
 from prompt_toolkit import PromptSession
@@ -37,6 +37,7 @@ from chatclient.core.free_models import (
     load_working,
     save_working,
 )
+from chatclient.export import FORMATS
 from chatclient.i18n import COMMAND_DOCS, Translator, help_text
 from chatclient.paths import AppPaths
 from chatclient.providers.base import ProviderError, StreamEvent
@@ -50,10 +51,12 @@ from chatclient.theme import (
     rich_style,
 )
 from chatclient.ui.characters_ui import CHAR_SUBCOMMANDS, CharacterCommands
+from chatclient.ui.home_ui import HomeScreen
 from chatclient.ui.images_ui import PIC_SUBCOMMANDS, ImageCommands
 from chatclient.ui.keys_ui import KEY_SUBCOMMANDS, KeyCommands
 from chatclient.ui.memory_ui import MEMORY_SUBCOMMANDS, MemoryCommands
-from chatclient.ui.picker import PickItem, pick
+from chatclient.ui.picker import PickItem, matching, pick
+from chatclient.ui.reader import is_long, read
 from chatclient.ui.render import BOLD, RESET, StreamWriter, reading_width
 from chatclient.ui.setup_ui import SetupCommands
 from chatclient.ui.tools_ui import ToolCommands
@@ -70,6 +73,15 @@ LAYOUTS = ("inline", "panel")
 INDENT = "  "
 CLEAR_LINE = "\x1b[2K"
 PALETTE = "\x00palette"  # returned by the prompt when Ctrl+P is pressed
+
+# Commands that only show something and never ask: in one column, a long answer opens on
+# a page of its own. (The panel layout does this with every command.) True: only without
+# an argument.
+READ_ONLY = {
+    "/help": False, "/?": False, "/prompt": False, "/summary": False, "/recall": False,
+    "/search": False, "/models": False, "/providers": False, "/config": False,
+    "/memory": True, "/mem": True, "/set": True, "/system": True, "/theme": True,
+}  # fmt: skip
 
 # Top-level commands for Tab completion, in the same order as /help.
 COMMANDS = list(dict.fromkeys(doc.command.split()[0] for doc in COMMAND_DOCS))
@@ -100,10 +112,18 @@ class SlashCompleter(Completer):
             for m in self.models():
                 if m.startswith(arg):
                     yield Completion(m, start_position=-len(arg))
+        elif cmd in ("/delete", "/export"):
+            for s in ("all", "chats") if cmd == "/delete" else (*FORMATS, "jsonl", "all"):
+                if s.startswith(arg):
+                    yield Completion(s, start_position=-len(arg))
         elif cmd == "/set" and " " not in arg:
             for p in PARAM_TYPES:
                 if p.startswith(arg):
                     yield Completion(p, start_position=-len(arg))
+        elif cmd in ("/new", "/chats"):
+            for n in self.chars():
+                if n.lower().startswith(arg.lower()):
+                    yield Completion(n, start_position=-len(arg))
         elif cmd == "/char":
             sub, space, name = arg.partition(" ")
             if not space:
@@ -114,7 +134,7 @@ class SlashCompleter(Completer):
                 for f in ("first_mes", "mes_example", "description"):
                     if f.startswith(name):
                         yield Completion(f, start_position=-len(name))
-            elif sub in ("use", "show", "edit", "delete", "export"):
+            elif sub in ("show", "edit", "delete", "export"):
                 low = name.lower()
                 for n in self.chars():
                     if n.lower().startswith(low):
@@ -144,20 +164,36 @@ class SlashCompleter(Completer):
 
 
 class Repl(
-    CharacterCommands, KeyCommands, ToolCommands, SetupCommands, MemoryCommands, ImageCommands
+    CharacterCommands,
+    KeyCommands,
+    ToolCommands,
+    SetupCommands,
+    MemoryCommands,
+    ImageCommands,
+    HomeScreen,
 ):
-    def __init__(self, chat: ChatService, t: Translator, paths: AppPaths, show_stats: bool = True):
+    def __init__(
+        self,
+        chat: ChatService,
+        t: Translator,
+        paths: AppPaths,
+        home: bool = False,
+    ):
         self.chat = chat
         self.t = t
         self.paths = paths
-        self.show_stats = show_stats
         self.console = Console(highlight=False)
         self.known_models: list[str] = []
+        self.models_loaded = False  # known_models has every provider's
         self.running = True
+        self.home = home  # show the home screen next, before the open chat
+        self.at_home = False  # a command typed there is running: no chat is on screen
         self.last_result: TurnResult | None = None
         self.memory_warned = False
+        self.warned = False  # a warning or an error was printed (see PanelView.aside)
+        self._bar: tuple[Any, str] = (None, "")
         self.pic_task: asyncio.Task[None] | None = None  # /pic drawing in the background
-        self.streaming = False  # a reply is being generated (memory jobs pause)
+        self.streaming = False  # a reply is being generated (no memory job starts)
         self.job_task: asyncio.Future[bool] | None = None
         self.ui = chat.config.ui
         self.theme: Theme = self.load_theme()
@@ -193,6 +229,7 @@ class Repl(
                 "picker.item": ptk_color(th.text),
                 "picker.selected": f"{ptk_color(th.accent)} bold",
                 "picker.hint": ptk_color(th.dim),
+                "note": ptk_color(th.dim),
                 "panel": ptk_color(th.text),
                 "panel.dim": ptk_color(th.dim),
                 "panel.border": ptk_color(th.dim),
@@ -264,26 +301,51 @@ class Repl(
         self.console.print(text, style=self.style("dim"), markup=False)
 
     def warn(self, text: str) -> None:
+        self.warned = True
         self.console.print(text, style=self.style("warn"), markup=False)
 
     def error(self, text: str) -> None:
+        self.warned = True
         self.console.print(text, style=self.style("error"), markup=False)
 
     def heading(self, text: str) -> None:
         self.console.print(text, style=self.style("accent", "bold"), markup=False)
 
-    def write_message(self, label: str, label_color: str, content: str) -> None:
-        """A finished message: name on its own line, indented body, blank line after."""
+    @contextlib.contextmanager
+    def story(self) -> Iterator[None]:
+        """In the panel layout, what a command prints is kept out of the chat area; what is
+        printed in here is part of the story and goes there."""
+        if self.panel is None:
+            yield
+            return
+        before, sys.stdout = sys.stdout, self.panel.log  # type: ignore[assignment]
+        try:
+            yield
+        finally:
+            sys.stdout = before
+
+    def write_message(self, label: str, label_color: str, content: str, mark: str = "") -> None:
+        """A finished message: name on its own line, indented body, blank line after.
+        ``mark``: which version of the reply it is."""
         out = sys.stdout
-        out.write(f"{BOLD}{ansi(label_color)}{label}{RESET}\n")
-        w = self.writer(out)
+        out.write(f"{BOLD}{ansi(label_color)}{label}{RESET}{self.marked(mark)}\n")
+        w = self.writer(out, outside=content.lstrip().lower().startswith("(ooc"))
         w.write(content)
         w.finish()
         out.write("\n\n")
         out.flush()
 
-    def writer(self, out: Any) -> StreamWriter:
+    def marked(self, mark: str) -> str:
+        return f"  {ansi(self.theme.dim)}{mark}{RESET}" if mark else ""
+
+    def writer(self, out: Any, outside: bool = False) -> StreamWriter:
+        """``outside``: said outside the story (OOC), so it steps back."""
         th = self.theme
+        if outside:
+            dim = ansi(th.dim)
+            return StreamWriter(
+                out, width=self.text_width(), margin=0, indent=INDENT, base=dim, action=dim
+            )
         return StreamWriter(
             out,
             width=self.text_width(),
@@ -308,30 +370,61 @@ class Repl(
             return self.theme.accent
         return character_color(char.name, self.theme, card_color(char.card))
 
-    async def pick(self, title: str, items: list[PickItem], current: Any = None) -> Any:
+    async def pick(
+        self, title: str, items: list[PickItem], current: Any = None, typed: str = ""
+    ) -> Any:
         if self.panel is not None:
-            return await self.panel.pick(title, items, current)
+            return await self.panel.pick(title, items, current, typed)
         return await pick(
-            title, items, current=current, footer=self.t("picker_footer"), style=self.ptk_style()
-        )
+            title, items, current=current, footer=self.t("picker_footer"),
+            style=self.ptk_style(), typed=typed,
+        )  # fmt: skip
 
     def user_label(self) -> str:
         persona = self.chat.persona()
         return persona.name if persona else self.t("you")
 
+    def note_line(self) -> str:
+        """The active /note, as shown above the bar; "" without one."""
+        note = self.chat.note() if self.chat.session is not None else ""
+        if not note:
+            return ""
+        line = self.t("note_line", note=" ".join(note.split()))
+        room = max(20, get_app().output.get_size().columns - 3)
+        return line if len(line) <= room else line[: room - 1] + "…"
+
     def toolbar(self) -> HTML:
+        """Under the input line in one column: the active note, then the bar."""
+        note = self.note_line()
+        return HTML((f" <note>{_esc(note)}</note>\n" if note else "") + self.bar())
+
+    def reply_facts(self) -> str:
+        """How many notes went with the last reply, and how full the prompt was."""
+        s = self.chat.session
+        key = (s.id, s.head_message_id) if s else None
+        if self._bar[0] != key:  # (the bar is drawn all the time; the database isn't asked)
+            reply = self.chat.last_reply()
+            meta = (reply.meta or {}) if reply else {}
+            notes = len({i for ids in (meta.get("notes") or {}).values() for i in ids})
+            parts = [self.t("bar_notes" if notes != 1 else "bar_note", n=notes)] if notes else []
+            if full := meta.get("full"):
+                parts.append(self.t("bar_full", n=full))
+            self._bar = (key, "".join(f"  ·  {p}" for p in parts))
+        return self._bar[1]
+
+    def bar(self) -> str:
         s = self.chat.session
         if s is None:
-            return HTML("")
+            return ""
         title = s.title or self.t("untitled")
-        model = s.model or "—"
+        model = (s.model or "—").partition(":")[2].split("/")[-1] or "—"
         color = self.assistant_color() if s.character_id else self.theme.accent
         name = (
             f'<style fg="{color}"><b>{_esc(title)}</b></style>'
             if color != "default"
             else f"<b>{_esc(title)}</b>"
         )
-        return HTML(f" {name}  ·  #{s.id}  ·  {_esc(model)}  ·  /help ")
+        return f" {name}  ·  {_esc(model)}{self.reply_facts()}  ·  /help "
 
     # ── main loop ───────────────────────────────────────────────────────────
 
@@ -367,7 +460,14 @@ class Repl(
         notes: list[str] | None = startup_notes
         try:
             while self.running:
-                self.layout_changed = False
+                if self.home and self.panel_possible() and not self.needs_setup():
+                    try:
+                        await self.home_screen()
+                    except Exception:  # the screen can't do it: straight to the latest chat
+                        log.exception("home screen failed")
+                self.home = self.layout_changed = False
+                if not self.running:
+                    break
                 if self.layout() == "panel" and self.panel_possible():
                     try:
                         await self.run_panel(notes)
@@ -387,7 +487,7 @@ class Repl(
                     await worker
 
     def panel_possible(self) -> bool:
-        """The panel needs a real terminal (not a pipe)."""
+        """A full screen (the panel, the home screen) needs a real terminal (not a pipe)."""
         return sys.stdout.isatty() and sys.stdin.isatty()
 
     async def run_panel(self, notes: list[str] | None) -> None:
@@ -485,6 +585,7 @@ class Repl(
                 self.info(self.t("ctrl_c_hint"))
                 continue
             except EOFError:
+                self.running = False  # or run() would open the layout again
                 break
             prefill = ""
             if line == PALETTE:
@@ -503,15 +604,56 @@ class Repl(
         line = line.strip()
         if not line:
             return
+        if line.startswith("/"):
+            await self.run_command(line)
+        else:
+            if self.panel is not None:  # inline keeps the typed line; the panel does not
+                self.write_message(self.user_label(), self.theme.user, line)
+            await self.attempt(self.reply(lambda r, text=line: self.chat.send(text, r)))
+
+    async def run_command(self, line: str) -> None:
+        """A command's output is not the story: the panel shows it beside the chat (see
+        PanelView.aside); in one column a long one opens on a page."""
+        if self.panel is not None:
+            with self.panel.aside(line):
+                await self.attempt(self.handle_command(line))
+        elif self.can_page() and self.only_reads(line):
+            await self.read_command(line)
+        else:
+            await self.attempt(self.handle_command(line))
+
+    def can_page(self) -> bool:
+        return sys.stdout.isatty() and sys.stdin.isatty()
+
+    def only_reads(self, line: str) -> bool:
+        cmd, _, arg = line.lower().partition(" ")
+        if cmd in ("/memory", "/mem") and arg.split()[:1] in (["list"], ["status"], ["show"]):
+            return True
+        return cmd in READ_ONLY and not (READ_ONLY[cmd] and arg.strip())
+
+    async def read_command(self, line: str) -> None:
+        from chatclient.ui.panel import ChatLog
+
+        real, page = sys.stdout, ChatLog()
+        real.write(f"{ansi(self.theme.dim)}…{RESET}")  # it can take a while (/models)
+        real.flush()
+        sys.stdout = page  # type: ignore[assignment]
         try:
-            if line.startswith("/"):
-                if self.panel is not None:  # the panel clears the input box: echo what ran
-                    self.info(f"› {line}")
-                await self.handle_command(line)
-            else:
-                if self.panel is not None:  # inline keeps the typed line; the panel does not
-                    self.write_message(self.user_label(), self.theme.user, line)
-                await self.reply(lambda r, text=line: self.chat.send(text, r))
+            await self.attempt(self.handle_command(line))
+        finally:
+            sys.stdout = real
+            real.write(f"\r{CLEAR_LINE}")
+            real.flush()
+        if is_long(page.text, self.console.width):
+            await read(page.text, self.t("page_hint"), self.ptk_style())
+        else:
+            real.write(page.text)
+            real.flush()
+
+    async def attempt(self, job: Awaitable[None]) -> None:
+        """Run it; what goes wrong is told, not raised."""
+        try:
+            await job
         except ChatError as e:
             self.warn(str(e))
         except ProviderError as e:
@@ -531,17 +673,32 @@ class Repl(
         return (self.chat.store.kv_get(key) or "") if key else ""
 
     def print_session_header(self) -> None:
+        if self.at_home:
+            return
         s = self.chat.require_session()
         count = len(self.chat.history())
         fresh = False  # the chat area starts over: the history below is its top
         if self.panel is not None and self.panel.shown_session != s.id:
             self.reset_chat_area()
             fresh = True
-        self.info(
-            self.t("session_opened", id=s.id, title=s.title or self.t("untitled"), count=count)
-        )
-        if count:
-            self.show_history(6, top=fresh)
+        with self.story():
+            self.info(
+                self.t("session_opened", id=s.id, title=s.title or self.t("untitled"), count=count)
+            )
+            if count:
+                self.show_history(6, top=fresh)
+
+    def redraw_chat(self, skip: int = 0) -> None:
+        """Panel layout: the chat area as the chat is now, without its last ``skip``
+        messages. (In one column, what was printed stays.)"""
+        if self.panel is None:
+            return
+        self.reset_chat_area()
+        msgs = self.chat.history()
+        msgs = msgs[: len(msgs) - skip]
+        self.panel.hidden_before = max(0, len(msgs) - 6)
+        with self.story():
+            self.write_messages(msgs[-6:])
 
     def reset_chat_area(self) -> None:
         """Another conversation: the panel's chat area starts empty, nothing above it."""
@@ -554,12 +711,26 @@ class Repl(
 
     MAX_FALLBACKS = 3
 
-    async def reply(self, start: Callable[[TurnResult], AsyncIterator[StreamEvent]]) -> None:
+    async def rewrite(self, model: str | None = None) -> None:
+        """A new version of the last reply, in its place."""
+        versions = len(self.chat.alternatives()[0])
+        mark = f"‹ {versions + 1}/{versions + 1} ›" if versions else ""
+        self.redraw_chat(skip=1 if versions else 0)
+        self.last_result = None
+        try:
+            await self.reply(lambda r: self.chat.regenerate(r, model=model), mark)
+        finally:
+            if self.last_result is None or self.last_result.message is None:
+                self.redraw_chat()  # nothing new: the old version is still the reply
+
+    async def reply(
+        self, start: Callable[[TurnResult], AsyncIterator[StreamEvent]], mark: str = ""
+    ) -> None:
         """Stream a reply; if a free model is busy, retry on another working free model."""
         tried: set[str] = set()
         while True:
             try:
-                await self.stream_reply(start)
+                await self.stream_reply(start, mark)
                 result = self.last_result
                 if result is not None and result.text and not result.cancelled:
                     self.after_reply_picture()  # auto mode: a picture if it's a moment
@@ -650,18 +821,21 @@ class Repl(
 
     # ── streaming ───────────────────────────────────────────────────────────
 
-    async def stream_reply(self, start: Callable[[TurnResult], AsyncIterator[StreamEvent]]) -> None:
-        # The reply gets the model to itself: background memory work pauses (and an
+    async def stream_reply(
+        self, start: Callable[[TurnResult], AsyncIterator[StreamEvent]], mark: str = ""
+    ) -> None:
+        # The reply gets this computer to itself: background memory work pauses (and an
         # interrupted job goes back to the queue).
         self.streaming = True
         self.interrupt_memory_job()
         try:
-            await self._stream_reply(start)
+            with self.story():
+                await self._stream_reply(start, mark)
         finally:
             self.streaming = False
 
     async def _stream_reply(
-        self, start: Callable[[TurnResult], AsyncIterator[StreamEvent]]
+        self, start: Callable[[TurnResult], AsyncIterator[StreamEvent]], mark: str
     ) -> None:
         if self.chat.require_session().model is None:
             raise ChatError(self.t("no_model"))
@@ -671,7 +845,8 @@ class Repl(
         th = self.theme
         out = sys.stdout
         dim = ansi(th.dim)
-        out.write(f"\n{BOLD}{ansi(self.assistant_color())}{label}{RESET}\n")
+        color = ansi(self.assistant_color())
+        out.write(f"\n{BOLD}{color}{label}{RESET}{self.marked(mark)}\n")
         typing = self.t("typing", name=label)
         out.write(f"{INDENT}{dim}{typing}{RESET}")
         out.flush()
@@ -751,8 +926,6 @@ class Repl(
             out.write(f"{INDENT}{warn}{self.t('refusal')}{RESET}\n")
         elif result.finish_reason in ("length", "max_tokens"):
             out.write(f"{INDENT}{warn}{self.t('truncated_len')}{RESET}\n")
-        if self.show_stats and not result.cancelled:
-            out.write(f"{ansi(th.dim)}{self.stats_line(result)}{RESET}\n")
         engine = self.chat.memory
         if engine is not None and engine.struggling and not self.memory_warned:
             self.memory_warned = True  # once per run: a hint, not nagging
@@ -762,6 +935,7 @@ class Repl(
         out.flush()
 
     def stats_line(self, r: TurnResult) -> str:
+        """Speed and size of a reply (/prompt shows it)."""
         parts = []
         out_tokens = r.usage.completion_tokens if r.usage else None
         gen_time = r.elapsed - (r.time_to_first_token or 0)
@@ -782,10 +956,7 @@ class Repl(
             parts.append(self.t("recalled_n", n=r.recalled))
         if r.context and r.context.dropped:
             parts.append(self.t("dropped_context", n=r.context.dropped))
-        sibs, index = self.chat.alternatives()
-        if len(sibs) > 1:
-            parts.append(f"‹ {index + 1}/{len(sibs)} ›")
-        return "  " + " · ".join(parts)
+        return " · ".join(parts)
 
     # ── commands ────────────────────────────────────────────────────────────
 
@@ -795,7 +966,7 @@ class Repl(
         cmd = cmd.lower()
         match cmd:
             case "/help" | "/?":
-                self.console.print(help_text(self.t), markup=False)
+                self.console.print(help_text(self.t, arg), markup=False)
             case "/quit" | "/exit" | "/q":
                 self.running = False
             case "/clear" | "/cls":
@@ -804,27 +975,16 @@ class Repl(
                     self.panel.hidden_before = 0  # nothing above a cleared screen
                 else:
                     self.console.clear()
+            case "/home":
+                if not self.panel_possible():
+                    raise ChatError(self.t("home_impossible"))
+                self.home = self.layout_changed = True  # the main loop goes there
             case "/layout":
                 self.layout_command(arg)
             case "/new":
-                s = self.chat.new_session(title=arg)
-                self.reset_chat_area()
-                self.info(self.t("new_session", id=s.id))
-                if s.model is None:
-                    self.warn(self.t("no_model"))
-            case "/sessions":
-                self.show_sessions()
-            case "/switch":
-                if not arg:
-                    sid = await self.pick_session()
-                    if sid is None:
-                        return
-                elif arg.lstrip("#").isdigit():
-                    sid = int(arg.lstrip("#"))
-                else:
-                    raise ChatError("/switch <id>")
-                self.chat.open_session(sid)
-                self.print_session_header()
+                await self.new_command(arg)
+            case "/chats" | "/sessions" | "/switch":  # the last two: names of before
+                await self.chats_command(arg)
             case "/next" | "/prev":
                 await self.switch_alternative(1 if cmd == "/next" else -1)
             case "/rename":
@@ -839,11 +999,12 @@ class Repl(
                 n = int(arg) if arg.isdigit() else 20
                 self.show_history(n)
             case "/model":
-                if not arg:
-                    arg = await self.pick_model() or ""
-                    if not arg:
-                        return
-                ref = self.chat.set_model(arg)
+                spec = await self.pick_model(
+                    self.t("pick_model"), arg, self.chat.require_session().model
+                )
+                if spec is None:
+                    return
+                ref = self.chat.set_model(spec)
                 self.info(self.t("model_set", model=str(ref)))
             case "/models":
                 await self.show_models(arg or None)
@@ -854,8 +1015,7 @@ class Repl(
             case "/set":
                 self.set_command(arg)
             case "/regen" | "/retry":
-                model = arg or None
-                await self.reply(lambda r: self.chat.regenerate(r, model=model))
+                await self.rewrite(arg or None)
             case "/edit":
                 await self.edit_command(arg)
             case "/continue" | "/cont":
@@ -886,8 +1046,6 @@ class Repl(
                 self.summary_command()
             case "/prompt":
                 self.prompt_command()
-            case "/day":
-                await self.day_command(arg)
             case "/free":
                 await self.free_command(arg)
             case "/char" | "/character":
@@ -900,6 +1058,7 @@ class Repl(
                 await self.key_command(arg)
             case "/undo":
                 n = self.chat.undo()
+                self.redraw_chat()
                 self.info(self.t("undone", n=n))
             case "/search":
                 self.search(arg)
@@ -920,38 +1079,98 @@ class Repl(
 
     # ── pickers & alternatives ──────────────────────────────────────────────
 
-    async def pick_model(self) -> str | None:
-        if not self.known_models:
-            self.info(self.t("listing_models"))
-            results = await self.chat.registry.list_models()
-            self.known_models = sorted(
-                f"{name}:{m}"
-                for name, models in results.items()
-                if isinstance(models, list)
-                for m in models
-            )
+    async def load_models(self) -> None:
+        """Ask every provider for its models, once (again after a failure or a new key)."""
+        if self.models_loaded:
+            return
+        self.info(self.t("listing_models"))
+        reg = self.chat.registry
+        self.models_loaded = True
+        found: set[str] = set()
+        for name, models in (await reg.list_models()).items():
+            if isinstance(models, list):
+                found |= {f"{name}:{m}" for m in models}
+            elif reg.needs_key(name) and reg.keys.get(name, reg.configs[name]):
+                self.warn(str(models))  # it has a key, so its models are missed
+                self.models_loaded = False
+        self.known_models = sorted(found)
+
+    async def pick_model(
+        self, title: str, typed: str = "", current: str | None = None, off: str = ""
+    ) -> str | None:
+        """A "provider:model" as typed, or chosen from the list; part of a name narrows the
+        list. ``off``: the label of an extra first choice, returned as "off"."""
+        provider, _, model = typed.partition(":")
+        if model and provider in self.chat.registry.configs:
+            return typed  # also works for a model its provider doesn't list
+        await self.load_models()
         if not self.known_models:
             raise ChatError(self.t("no_models_found"))
-        items = [PickItem(m, m.split(":", 1)[1], m.split(":", 1)[0]) for m in self.known_models]
-        return await self.pick(self.t("pick_model"), items, self.chat.require_session().model)
+        if typed:
+            same = [m for m in self.known_models if m.partition(":")[2] == typed]
+            if len(same) == 1:
+                return same[0]
+        items = [PickItem(m, m) for m in self.known_models]
+        if typed and not matching(items, typed):
+            self.warn(self.t("no_model_matches", text=typed))
+            typed = ""
+        if off:
+            items.insert(0, PickItem("off", off))
+        return await self.pick(title, items, current, typed)
 
-    async def pick_session(self) -> int | None:
+    async def chats_command(self, arg: str) -> None:
+        """/chats [name|number]: go on with a chat where it stopped."""
+        if arg.lstrip("#").isdigit():
+            sid = int(arg.lstrip("#"))
+        else:
+            items = self.chat_items()
+            hits = matching(items, arg)
+            if not hits:
+                self.warn(self.t("no_chat_matches", text=arg))
+                arg = ""
+            if arg and len(hits) == 1:
+                sid = hits[0].value
+            else:
+                current = self.chat.require_session().id
+                sid = await self.pick(self.t("pick_chat"), items, current, arg)
+                if sid is None:
+                    return
+        self.chat.open_session(sid)
+        self.print_session_header()
+
+    def chat_items(self, empty: bool = True, character: int | None = None) -> list[PickItem]:
+        """Every chat, the latest first; the character is named when the title doesn't.
+        ``empty``: also those nothing was said in; ``character``: only those with it."""
+        names = {c.id: c.name for c in self.chat.store.list_characters("ai")}
         items = []
-        for it in self.chat.store.list_sessions():
+        for it in self.chat.store.list_sessions(limit=1000):
             s = it.session
-            hint = f"{s.model or '—'} · {it.message_count} · {s.updated_at[:10]}"
-            items.append(PickItem(s.id, f"#{s.id} {s.title or self.t('untitled')}", hint))
-        return await self.pick(self.t("pick_session"), items, self.chat.require_session().id)
+            if not empty and not it.message_count:
+                continue
+            if character is not None and s.character_id != character:
+                continue
+            title = s.title or self.t("untitled")
+            name = names.get(s.character_id, "")
+            parts = [
+                name if name not in title else "",
+                s.model or "—",
+                f"{it.message_count} message{'s' if it.message_count != 1 else ''}",
+                s.updated_at[:10],
+            ]
+            items.append(PickItem(s.id, f"#{s.id} {title}", " · ".join(p for p in parts if p)))
+        return items
 
     async def switch_alternative(self, step: int) -> None:
         msg = self.chat.switch_alternative(step)
         if msg is None:  # past the newest version: write a new one
-            await self.reply(self.chat.regenerate)
+            await self.rewrite()
             return
-        sibs, index = self.chat.alternatives()
-        sys.stdout.write("\n")
-        self.write_message(self.assistant_label(msg.model), self.assistant_color(), msg.content)
-        self.info(f"{INDENT}‹ {index + 1}/{len(sibs)} ›  {self.t('alt_hint')}")
+        if self.panel is not None:
+            self.redraw_chat()
+        else:
+            sys.stdout.write("\n")
+            self.write_messages([msg])
+        self.info(self.t("alt_hint"))
 
     def theme_command(self, arg: str) -> None:
         name = arg.strip().lower()
@@ -984,26 +1203,12 @@ class Repl(
         self.apply_theme()
         self.info(self.t("theme_set", name=self.theme.name))
 
-    def show_sessions(self) -> None:
-        table = Table(box=None, header_style=self.style("accent", "bold"), pad_edge=False)
-        for col in ("#", "title", "model", "msgs", "updated"):
-            table.add_column(col, no_wrap=col != "title")
-        current = self.chat.require_session().id
-        for item in self.chat.store.list_sessions():
-            s = item.session
-            marker = "▸" if s.id == current else " "
-            table.add_row(
-                f"{marker}{s.id}",
-                s.title or self.t("untitled"),
-                s.model or "—",
-                str(item.message_count),
-                s.updated_at[:16].replace("T", " "),
-            )
-        self.console.print(table)
-
     async def delete_session(self, arg: str) -> None:
+        if arg.lower() in ("all", "chats"):
+            await self.delete_all(arg.lower())
+            return
         if not arg.lstrip("#").isdigit():
-            raise ChatError("/delete <id>")
+            raise ChatError(self.t("delete_usage"))
         sid = int(arg.lstrip("#"))
         target = self.chat.store.get_session(sid)
         if target is None:
@@ -1018,7 +1223,7 @@ class Repl(
             self.info(self.t("aborted"))
             return
         was_current = self.chat.require_session().id == sid
-        self.chat.store.delete_session(sid)
+        self.chat.delete_session(sid)
         if was_current:
             self.chat.resume_or_create()
             self.print_session_header()  # (the panel starts its chat area over here)
@@ -1037,11 +1242,17 @@ class Repl(
     def write_messages(self, msgs: list[Any]) -> None:
         you = self.user_label()
         pictures = self.history_pictures(msgs)
+        s = self.chat.require_session()
         for m in msgs:
             if m.role == "user":
                 self.write_message(you, self.theme.user, m.content)
             else:
-                self.write_message(self.assistant_label(m.model), self.assistant_color(), m.content)
+                mark = ""
+                if m.id == s.head_message_id:
+                    sibs, index = self.chat.alternatives()
+                    mark = f"‹ {index + 1}/{len(sibs)} ›" if len(sibs) > 1 else ""
+                label, color = self.assistant_label(m.model), self.assistant_color()
+                self.write_message(label, color, m.content, mark)
                 if m.id in pictures:  # the picture drawn for this reply, where it belongs
                     self.draw_now(pictures[m.id])
 
@@ -1149,9 +1360,13 @@ def _esc(text: str) -> str:
 
 
 async def run_repl(
-    chat: ChatService, t: Translator, paths: AppPaths, notes: list[str], show_stats: bool
+    chat: ChatService,
+    t: Translator,
+    paths: AppPaths,
+    notes: list[str],
+    home: bool = False,
 ) -> None:
-    repl = Repl(chat, t, paths, show_stats)
+    repl = Repl(chat, t, paths, home)
     with contextlib.suppress(asyncio.CancelledError):
         await repl.run(notes)
     sys.stdout.write(f"{ansi(repl.theme.dim)}bye{RESET}\n")

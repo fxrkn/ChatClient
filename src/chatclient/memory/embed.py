@@ -4,10 +4,10 @@ Backends (chosen by ``[memory] embeddings``):
   "auto"            Ollama's embedding model if one is installed, else fastembed
   "fastembed[:id]"  in-process ONNX model, downloaded once (~0.2 GB), CPU only
   "ollama:<model>"  an embedding model served by the local Ollama
-  "off"             keyword/name/date recall only
+  "off"             shared words only
 
 Model loading is slow (seconds) and happens in the background worker, never on the
-turn's critical path: until a model is ready, recall simply skips the semantic part.
+turn's critical path: until a model is ready, search goes by shared words.
 """
 
 from __future__ import annotations
@@ -144,36 +144,27 @@ def to_blob(vec: list[float]) -> bytes:
 
 
 class VectorIndex:
-    """All vectors of one model in memory: (type, id, session) + a matrix for fast dot products."""
+    """The notes' vectors in memory: ids + a matrix for fast dot products."""
 
     def __init__(self) -> None:
-        self.keys: list[tuple[str, int, int | None]] = []
+        self.ids: list[int] = []
         self.rows: list[bytes] = []
         self._matrix: np.ndarray | None = None
         self.loaded_model: str | None = None
 
-    def load(self, model: str, rows: list[tuple[str, int, int | None, bytes]]) -> None:
-        self.keys = [(t, i, s) for t, i, s, _ in rows]
-        self.rows = [b for *_, b in rows]
+    def load(self, model: str, rows: list[tuple[int, bytes]]) -> None:
+        self.ids = [i for i, _ in rows]
+        self.rows = [b for _, b in rows]
         self._matrix = None
         self.loaded_model = model
 
-    def add(self, owner_type: str, owner_id: int, session_id: int | None, blob: bytes) -> None:
-        self.keys.append((owner_type, owner_id, session_id))
+    def add(self, note_id: int, blob: bytes) -> None:
+        self.ids.append(note_id)
         self.rows.append(blob)
         self._matrix = None
 
-    def search(
-        self,
-        query: list[float],
-        *,
-        owner_type: str,
-        sessions: set[int] | None = None,
-        owners: set[int] | None = None,
-        exclude: set[int] | None = None,
-        limit: int = 20,
-    ) -> list[tuple[int, float]]:
-        """(owner_id, cosine) best first, restricted to a type and to sessions/owners."""
+    def search(self, query: list[float], among: set[int], limit: int = 40) -> list[int]:
+        """The ids in ``among`` closest in meaning, best first."""
         if not self.rows:
             return []
         import numpy as np
@@ -185,19 +176,5 @@ class VectorIndex:
         q = np.frombuffer(to_blob(query), dtype=np.float32)
         if q.shape[0] != self._matrix.shape[1]:
             return []
-        scores = self._matrix @ q
-        out: list[tuple[int, float]] = []
-        for idx in np.argsort(-scores):
-            t, oid, sid = self.keys[idx]
-            if t != owner_type:
-                continue
-            if sessions is not None and sid not in sessions:
-                continue
-            if owners is not None and oid not in owners:
-                continue
-            if exclude and oid in exclude:
-                continue
-            out.append((oid, float(scores[idx])))
-            if len(out) >= limit:
-                break
-        return out
+        order = np.argsort(-(self._matrix @ q))
+        return [self.ids[i] for i in order if self.ids[i] in among][:limit]

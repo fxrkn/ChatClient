@@ -23,6 +23,15 @@ class PickItem:
     hint: str = ""
 
 
+def matching(items: Sequence[PickItem], text: str) -> list[PickItem]:
+    """The items that have every word of ``text`` somewhere in their label or hint."""
+    words = normalize_for_search(text).split()
+    return [
+        it for it in items
+        if all(w in normalize_for_search(f"{it.label} {it.hint}") for w in words)
+    ]  # fmt: skip
+
+
 class Picker:
     def __init__(
         self,
@@ -32,6 +41,7 @@ class Picker:
         current: Any = None,
         footer: str = "",
         max_rows: int = 10,
+        typed: str = "",
     ):
         self.title = title
         self.items = list(items)
@@ -39,35 +49,46 @@ class Picker:
         self.max_rows = max_rows
         self.filter = ""
         self.index = next((i for i, it in enumerate(self.items) if it.value == current), 0)
+        if typed:
+            self.set_filter(typed)
 
     def visible(self) -> list[PickItem]:
         if not self.filter:
             return self.items
-        needle = normalize_for_search(self.filter)
-        return [it for it in self.items if needle in normalize_for_search(f"{it.label} {it.hint}")]
+        return matching(self.items, self.filter)
 
     def move(self, step: int) -> None:
         n = len(self.visible())
         if n:
             self.index = (self.index + step) % n
 
-    def type(self, ch: str) -> None:
-        self.filter += ch
+    def set_filter(self, text: str) -> None:
+        self.filter = text
         self.index = 0
 
+    def type(self, ch: str) -> None:
+        self.set_filter(self.filter + ch)
+
     def backspace(self) -> None:
-        self.filter = self.filter[:-1]
-        self.index = 0
+        self.set_filter(self.filter[:-1])
 
     def selected(self) -> PickItem | None:
         items = self.visible()
         return items[self.index] if items and 0 <= self.index < len(items) else None
 
     def render(self) -> StyleAndTextTuples:
-        items = self.visible()
         out: StyleAndTextTuples = [("class:picker.title", f"{self.title}\n")]
         if self.filter:
             out.append(("class:picker.hint", f"  ⌕ {self.filter}\n"))
+        out += self.rows()
+        if self.footer:
+            out.append(("class:picker.hint", f"  {self.footer}"))
+        return out
+
+    def rows(self) -> StyleAndTextTuples:
+        """The list alone: the part around the selected item."""
+        items = self.visible()
+        out: StyleAndTextTuples = []
         start = max(0, min(self.index - self.max_rows // 2, len(items) - self.max_rows))
         for i, it in enumerate(items[start : start + self.max_rows], start):
             current = i == self.index
@@ -82,8 +103,6 @@ class Picker:
             out.append(("class:picker.hint", "  —\n"))
         if len(items) > self.max_rows:
             out.append(("class:picker.hint", f"  ({len(items)})\n"))
-        if self.footer:
-            out.append(("class:picker.hint", f"  {self.footer}"))
         return out
 
 
@@ -94,11 +113,12 @@ async def pick(
     current: Any = None,
     footer: str = "",
     style: BaseStyle | None = None,
+    typed: str = "",
 ) -> Any | None:
     """Show the picker under the prompt; returns the chosen value, or None if cancelled."""
     if not items:
         return None
-    picker = Picker(title, items, current=current, footer=footer)
+    picker = Picker(title, items, current=current, footer=footer, typed=typed)
     kb = KeyBindings()
 
     @kb.add("up")

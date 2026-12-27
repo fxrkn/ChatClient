@@ -1,0 +1,24 @@
+### system
+You decide which stored notes a character needs for their next reply. You only pick notes; you never write the reply.
+
+### user
+Mira's notes:
+1. Ali's cat is called Snow.
+2. Ali is allergic to nuts.
+
+The conversation so far:
+Ali: My mug!
+Mira: *looks up* What happened?
+
+The newest message:
+Ali: Guess who did it?
+
+For the previous message Mira had these notes in mind: 1. They are needed again only if the newest message is still about them.
+
+Which notes does Mira need to answer the newest message? Pick a note only if
+- the newest message brings up the very thing the note tells of: by name, by a description that fits it, or by pointing back to it ("where did I put it?"); or
+- without the note Mira would get something wrong that Ali expects them to know.
+A shared topic is not enough: if Ali talks about some other book, a note about one particular book is not needed. Nor is a note needed just because it is about Ali, who writes every message: what it says must matter for this one.
+Pick at most 3, the most needed first. Most messages need none; then the list is empty.
+First say in a few words who or what exactly the newest message is about, then pick.
+Return ONLY JSON: {"about": "...", "notes": [numbers]}

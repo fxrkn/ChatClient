@@ -12,7 +12,7 @@ from chatclient.ui.repl import Repl
 async def run_script(chat, tmp_path, keys: str) -> Repl:
     paths = resolve_paths(tmp_path)
     paths.ensure()
-    repl = Repl(chat, Translator(), paths, show_stats=True)
+    repl = Repl(chat, Translator(), paths)
     with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
         inp.send_text(keys)
         await repl.run([])
@@ -24,9 +24,9 @@ async def test_repl_chat_and_commands(chat, tmp_path, capsys):
         "hello world\r"
         "/set temperature 0.4\r"
         "/regen\r"
-        "/sessions\r"
+        "/chats\r\r"  # the list, Enter: the current one
         "/search world\r"
-        "/new second\r"
+        "/new\r"  # no characters: nothing to ask
         "/undo\r"
         "/nonsense\r"
         "/quit\r"
@@ -48,7 +48,7 @@ async def test_repl_character_flow(chat, tmp_path, capsys, shipped):
     chat.seed_builtin_characters()
     keys = (
         "/char list\r"
-        "/char use alpha\r"
+        "/new alpha\r"
         "hello\r"
         "/persona set\r"
         "Mira\r"
@@ -60,10 +60,8 @@ async def test_repl_character_flow(chat, tmp_path, capsys, shipped):
         "\r"  # gender: skipped
         "A grumpy fisherman from the coast, 40\r"  # who
         "Mira asks Theo for a boat ride on the pier at dawn\r"  # how it starts
-        "n\r"  # no AI help
         "*Folds the nets.* You're early.\r"  # first message typed by hand
-        "\r"  # save? (default yes)
-        "\r"  # start now? (default yes)
+        "\r"  # save and start
         "/char\r"
         "/quit\r"
     )
@@ -83,29 +81,15 @@ async def test_repl_character_flow(chat, tmp_path, capsys, shipped):
     assert "Character: Theo" in out
 
 
-async def test_repl_wizard_ai_fill_and_export_import(chat, tmp_path, capsys, monkeypatch):
-    from chatclient.providers.base import StreamEvent
-    from chatclient.providers.echo import EchoProvider
-
-    async def writer(self, model, messages, params):
-        task = messages[-1].content
-        text = (
-            "<START>\n{{user}}: hi\n{{char}}: *nods* hey" if "<START>" in task else "*Waves.* Hi!"
-        )
-        yield StreamEvent(text=text)
-
-    monkeypatch.setattr(EchoProvider, "stream_chat", writer)
+async def test_repl_character_export_import(chat, tmp_path, capsys):
     keys = (
         "/char new\r"
         "Mo\r"
         "\r\r\r"  # content, age, gender skipped
         "a baker\r"  # who
         "\r"  # how it starts: skipped
-        "y\r"  # AI help: the opening line only
-        "r\r"  # retry it
-        "y\r"  # accept the retry
-        "y\r"  # save
-        "n\r"  # don't start now
+        "*Waves.* Hi!\r"
+        "\x1b[B\r"  # save, without starting
         "/char export mo\r"
         "/quit\r"
     )
@@ -140,22 +124,31 @@ async def test_repl_multiline_with_alt_enter(chat, tmp_path):
     assert user.content == "line one\nline two"
 
 
-async def test_character_wizard_mature_needs_an_adult_age(chat, tmp_path, capsys):
-    from chatclient.characters import card_content
+async def test_new_and_chats_choose_with_whom_and_where_to_go_on(chat, tmp_path, capsys, shipped):
+    chat.seed_builtin_characters()
+    chat.set_model("echo:echo")
+    plain = chat.require_session().id
+    await run_script(chat, tmp_path, "/new alpha\rhello\r/quit\r")
+    alpha = chat.require_session()
+    assert alpha.character_id == chat.store.find_character("alpha").id
 
-    answers = [
-        "/char new", "Kai", "2",   # name, content: mature
-        "16", "31",                 # under 18 is asked again
-        "1", "runs a bar",          # gender, who
-        "old friends who kissed once, at his flat",  # how it starts
-        "n", "Hi.", "y", "n",       # no AI help, opening line, save, don't start
-        "/quit",
-    ]  # fmt: skip
-    await run_script(chat, tmp_path, "\r".join(answers) + "\r")
+    await run_script(chat, tmp_path, "/new\r\r/quit\r")  # Enter: the same character again
+    again = chat.require_session()
+    assert again.id != alpha.id and again.character_id == alpha.character_id
+    await run_script(chat, tmp_path, "/new\rplain\r/quit\r")
+    assert chat.require_session().character_id is None
+    count = len(chat.store.list_sessions())
+
+    await run_script(chat, tmp_path, f"/chats {alpha.id}\r/quit\r")
+    assert chat.require_session().id == alpha.id and len(chat.history()) == 3
+    chat.store.update_session(plain, title="Groceries")
+    await run_script(chat, tmp_path, "/chats grocer\r/quit\r")  # the only match: no list
+    assert chat.require_session().id == plain
+    await run_script(chat, tmp_path, "/switch alpha\r\x03/sessions\r\x03/quit\r")  # old names
+    capsys.readouterr()
+
+    await run_script(chat, tmp_path, "/char alpha\r/new nobody\r/new\r\x03/quit\r")
     out = capsys.readouterr().out
-    assert "18 or older" in out
-    kai = chat.store.find_character("Kai")
-    assert kai is not None and card_content(kai.card) == "mature"
-    assert kai.card.description.startswith("{{char}} is a 31-year-old man.")
-    assert kai.card.scenario == "Old friends who kissed once, at his flat."
-    assert "initiative" not in kai.card.personality.lower()  # no behaviour lines added
+    assert "/chats Alpha goes on" in out and "No character matches 'nobody'" in out
+    assert chat.require_session().id == plain  # none of these opened a chat
+    assert len(chat.store.list_sessions()) == count

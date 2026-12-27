@@ -53,7 +53,7 @@ def panel_data(chat: ChatService, picture: Path | None = None) -> PanelData:
     char = chat.character()
     engine = chat.memory
     mems = (
-        engine.repo.list_memories(engine.scope(s), MEMORIES_SHOWN)
+        [n for n in engine.notes.listed(engine.scope(s)) if n.current][:MEMORIES_SHOWN]
         if engine is not None and not s.private
         else []
     )
@@ -65,6 +65,6 @@ def panel_data(chat: ChatService, picture: Path | None = None) -> PanelData:
         content=chat.content_mode(),
         private=s.private,
         personality=traits(char.card.personality)[:TRAITS_SHOWN] if char else [],
-        memories=[{"content": m.content, "pinned": m.pinned, "kind": m.kind} for m in mems],
+        memories=[{"content": n.text, "pinned": n.pinned, "kind": "note"} for n in mems],
         model=s.model or "",
     )

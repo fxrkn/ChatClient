@@ -1,4 +1,4 @@
-"""Prompt diet, structured output for small models, time awareness, the roleplay eval."""
+"""Structured output for small models, the roleplay eval."""
 
 from __future__ import annotations
 
@@ -26,18 +26,11 @@ async def say(chat, text):
 @pytest.fixture
 def mem(store, monkeypatch):
     seen: list[tuple[str, GenParams]] = []
-    replies: dict[str, str] = {}
 
     async def model(self, model, messages, params):
         prompt = messages[-1].content
         seen.append((prompt, params))
-        if "memory brief" in prompt:
-            text = replies.get("brief", '{"about_past": false, "relevant": [], "claims": []}')
-        elif "Return ONLY a JSON object" in prompt:
-            text = replies.get("pass", '{"memories": []}')
-        else:
-            text = "ok"
-        yield StreamEvent(text=text)
+        yield StreamEvent(text="ok")
 
     monkeypatch.setattr(EchoProvider, "stream_chat", model)
     config = Config(
@@ -49,37 +42,10 @@ def mem(store, monkeypatch):
     chat = ChatService(config, store, registry, engine)
     char = store.add_character("ai", ALPHA)
     chat.new_session(model="echo:echo", character_id=char.id)
-    return chat, engine, seen, replies
-
-
-# ── prompt diet ─────────────────────────────────────────────────────────────
-
-
-async def test_no_scene_is_recorded(mem):
-    chat, engine, seen, replies = mem
-    # a model that still sends a scene: it is ignored
-    replies["pass"] = json.dumps({"memories": [], "scene": {"mood": "tense"}})
-    await say(chat, "let's go for a walk")
-    await engine.run_all()
-    asked = next(p for p, _ in seen if "Return ONLY a JSON object" in p)
-    assert '"scene"' not in asked and "mood" not in asked
-    assert "scene" not in tasks.PASS_SCHEMA["properties"]
-    assert not hasattr(chat.refresh(), "scene")
-    await say(chat, "hi")
-    # no scene record, only the moment in plain words, next to the untouched message
-    assert seen[-1][0].endswith("\n\nhi") and "Right now:" in seen[-1][0]
+    return chat, engine, seen
 
 
 # ── structured output ───────────────────────────────────────────────────────
-
-
-async def test_memory_tasks_ask_for_their_json_shape(mem):
-    chat, engine, seen, _replies = mem
-    await say(chat, "hello")
-    await engine.run_all()
-    schemas = {id(p.json_schema) for _, p in seen if p.json_schema}
-    assert id(tasks.PASS_SCHEMA) in schemas
-    assert all(p.json_schema is None for prompt, p in seen if prompt == "hello")  # not the reply
 
 
 def test_ollama_enforces_the_shape():
@@ -90,49 +56,6 @@ def test_ollama_enforces_the_shape():
     body = p.build_body("m", [], GenParams(json_schema={"type": "object"}))
     assert body["format"] == {"type": "object"}
     assert "format" not in p.build_body("m", [], GenParams())
-
-
-async def test_failing_memory_work_is_noticed_once(mem):
-    chat, engine, _seen, replies = mem
-    replies["pass"] = "sorry, I can't do JSON"
-    for i in range(3):
-        await say(chat, f"message {i}")
-        engine.repo.conn.execute("UPDATE jobs SET run_after = NULL")  # don't wait for retries
-        await engine.run_all()
-    assert engine.struggling and "unreadable" in engine.last_failure
-    replies["pass"] = '{"memories": [], "scene": {}}'
-    await say(chat, "again")
-    engine.repo.conn.execute("UPDATE jobs SET run_after = NULL")
-    await engine.run_all()
-    assert not engine.struggling  # one success clears it
-
-
-# ── time awareness ──────────────────────────────────────────────────────────
-
-
-async def test_a_long_break_is_told_once(mem):
-    chat, _engine, seen, _replies = mem
-    await say(chat, "see you")
-    last = chat.last_reply()
-    chat.store.conn.execute(
-        "UPDATE messages SET created_at = '2026-01-01T20:00:00+00:00' WHERE id = ?", (last.id,)
-    )
-    await say(chat, "I'm back!")
-    assert "The previous message in this conversation was" in seen[-1][0]
-    assert seen[-1][0].endswith("I'm back!")
-    await say(chat, "so, where were we?")
-    assert "previous message" not in seen[-1][0]  # only on the first message after the gap
-
-
-def test_durations_read_naturally():
-    from datetime import timedelta
-
-    from chatclient.core.chat import _duration
-
-    assert _duration(timedelta(hours=7)) == "7 hours"
-    assert _duration(timedelta(days=3)) == "3 days"
-    assert _duration(timedelta(days=21)) == "3 weeks"
-    assert _duration(timedelta(days=95)) == "3 months"
 
 
 # ── the roleplay eval itself (stand-in models) ──────────────────────────────
@@ -147,8 +70,6 @@ async def test_roleplay_eval_scores_and_compares(tmp_path, monkeypatch):
             text = json.dumps({"answered": True,
                                "on_topic": True, "invented_past": False,
                                "spoke_for_user": False, "naturalness": 4})  # fmt: skip
-        elif "Return ONLY" in prompt:
-            text = '{"memories": [], "scene": {}}'
         else:
             text = f"*smiles* Sure, about {prompt[-30:]}"
         yield StreamEvent(text=text)
@@ -242,12 +163,12 @@ async def test_a_server_that_rejects_task_options_is_asked_plainly():
 
 
 async def test_utility_model_can_be_chosen_in_the_app(mem, tmp_path):
-    chat, engine, _seen, _replies = mem
+    chat, engine, _seen = mem
     chat.config.models.utility = "echo:from-config"
     assert chat.utility_model() == "echo:from-config"
     chat.set_utility_model("echo:fast")
     assert chat.utility_model() == "echo:fast"
-    assert str(engine.utility_ref(chat.require_session())) == "echo:fast"  # memory uses it
+    assert str(engine.utility_ref(chat.require_session())) == "echo:fast"  # summaries use it
     chat.set_utility_model("chat")
     assert chat.utility_model() == "echo:echo"  # the chat model, despite the config
     chat.set_utility_model(None)

@@ -2,7 +2,8 @@
 
     characters/<name>/card.json          the character (CCv3; editable by hand)
     characters/<name>/chats/<date>_<id>.jsonl
-    characters/<name>/memory.jsonl       snapshot of what memory learned
+    characters/<name>/notes.jsonl        snapshot of what memory learned
+    characters/<name>/memory.jsonl       the same from before notes existed (only a backup)
     personas/<name>/persona.json
     plain-chats/<date>_<id>.jsonl        chats without a character
 
@@ -12,8 +13,8 @@ written to the file first and then to the database, which is only an index: sear
 vectors and memory work stay fast, and a lost or deleted database is rebuilt from the
 files (``Library.sync`` at start-up also takes in files copied in or edited by hand).
 
-Memories are worked out by a model over time, so they are worth keeping too: each
-character's ``memory.jsonl`` is refreshed after memory work and restores them.
+Notes are worked out by a model over time, so they are worth keeping too: each
+character's ``notes.jsonl`` is refreshed after memory work and restores them.
 
 Ids in the files are UUIDs, so a folder or a chat can move between machines.
 """
@@ -26,8 +27,9 @@ import os
 import re
 import shutil
 import zipfile
+from contextlib import suppress
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from chatclient.characters import Card, Character
@@ -40,8 +42,10 @@ log = logging.getLogger(__name__)
 
 LAYOUT_VERSION = 1
 MARKER = "library.json"
+BACKUP_FILE = "backup.json"  # in a zip: it holds everything, not one character
 CARD_FILE = {"ai": "card.json", "user": "persona.json"}
-MEMORY_FILE = "memory.jsonl"
+NOTES_FILE = "notes.jsonl"
+LEGACY_MEMORY_FILE = "memory.jsonl"
 _WIN_RESERVED = {"con", "prn", "aux", "nul"} | {
     f"{p}{i}" for p in ("com", "lpt") for i in range(10)
 }
@@ -137,12 +141,14 @@ class IdMap:
 
 @dataclass
 class Imported:
-    kind: str  # "character" | "persona" | "chat"
+    kind: str  # "character" | "persona" | "chat" | "backup"
     name: str
     chats: int = 0
     memories: int = 0
     copy: bool = False  # it already existed, so a copy was made
-    uuid: str = ""
+    uuid: str = ""  # backup: the persona that was in use
+    characters: int = 0  # backup: characters and personas
+    skipped: int = 0  # backup: what was already here
 
 
 class Library:
@@ -462,7 +468,7 @@ class Library:
             if s is not None and size > s.log_size:
                 offset = s.log_size  # appended to: take in only the new part
             elif s is not None:  # shorter or rewritten: read it again from the top
-                store.delete_session(s.id)
+                store.delete_session(s.id, keep_notes=True)
                 s = None
             events, end = read_events(path, offset)
             s = self.apply(store, events, session=s)
@@ -475,7 +481,9 @@ class Library:
 
     def _sync_memory(self, store: Store) -> None:
         for kind, folder in self._card_folders():
-            path = folder / MEMORY_FILE
+            path = folder / NOTES_FILE
+            if not path.is_file():
+                path = folder / LEGACY_MEMORY_FILE
             if kind != "ai" or not path.is_file():
                 continue
             char = store.character_by_uuid(self._read_card_id(folder / CARD_FILE[kind]))
@@ -485,7 +493,7 @@ class Library:
     @staticmethod
     def _has_memory(store: Store, char: Character) -> bool:
         row = store.conn.execute(
-            "SELECT (SELECT COUNT(*) FROM memories WHERE character_id = ?) + "
+            "SELECT (SELECT COUNT(*) FROM notes WHERE character_id = ?) + "
             "(SELECT COUNT(*) FROM summaries x JOIN sessions s ON s.id = x.session_id "
             "WHERE s.character_id = ?)",
             (char.id, char.id),
@@ -513,22 +521,18 @@ class Library:
 
     def write_memory(self, store: Store, char: Character) -> Path:
         rows = store.conn.execute(
-            """SELECT m.*, s.uuid AS s_uuid, src.uuid AS src_uuid FROM memories m
-               LEFT JOIN sessions s ON s.id = m.session_id
-               LEFT JOIN messages src ON src.id = m.source_message_id
-               WHERE (m.character_id = ? OR s.character_id = ?)
-                 AND COALESCE(s.private, 0) = 0 ORDER BY m.id""",
-            (char.id, char.id),
+            """SELECT n.* FROM notes n LEFT JOIN sessions s ON s.uuid = n.session_uuid
+               WHERE n.character_id = ? AND COALESCE(s.private, 0) = 0 ORDER BY n.id""",
+            (char.id,),
         ).fetchall()
         lines = [
             {
-                "t": "memory", "id": r["id"], "session": r["s_uuid"], "source": r["src_uuid"],
-                "content": r["content"], "kind": r["kind"], "importance": r["importance"],
-                "pinned": bool(r["pinned"]), "day": r["day"], "story_time": r["story_time"],
-                "place": r["place"], "people": json.loads(r["people_json"] or "[]"),
-                "subject": r["subject"], "attribute": r["attribute"], "value": r["value"],
-                "slot": r["slot"], "said_by": r["said_by"], "superseded_by": r["superseded_by"],
-                "at": r["created_at"], "use_count": r["use_count"],
+                "t": "note", "id": r["id"], "session": r["session_uuid"],
+                "source": r["source_uuid"], "said_by": r["said_by"], "text": r["text"],
+                "quote": r["quote"], "span": [r["start"], r["end"]], "day": r["day"],
+                "pinned": bool(r["pinned"]), "locked": bool(r["locked"]),
+                "deleted": bool(r["deleted"]), "key": r["key"],
+                "replaced_by": r["replaced_by"], "at": r["created_at"],
             }
             for r in rows
         ]  # fmt: skip
@@ -547,53 +551,86 @@ class Library:
             }
             for r in rows
         ]  # fmt: skip
-        path = self.folder(char) / MEMORY_FILE
+        path = self.folder(char) / NOTES_FILE
         write_atomic(path, "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines))
         return path
+
+    def forget_chat(self, char: Character, session_uuid: str) -> None:
+        """Take a chat's memories out of the old memory.jsonl too: a chat made private or
+        deleted must not stay behind in a backup."""
+        path = self.folder(char) / LEGACY_MEMORY_FILE
+        if not path.is_file():
+            return
+        lines = parse_lines(path.read_text(encoding="utf-8"))
+        left = [x for x in lines if x.get("session") != session_uuid]
+        if len(left) != len(lines):
+            write_atomic(path, "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in left))
 
     def load_memory(
         self, store: Store, lines: list[dict[str, Any]], char: Character, ids: IdMap | None = None
     ) -> int:
-        from chatclient.memory.repo import MemoryRepo, Scope
+        """Notes and summaries from a snapshot. Of an old memory.jsonl, only the memories
+        the user pinned or wrote by hand become notes."""
+        from chatclient.memory.repo import MemoryRepo
+        from chatclient.storage import kept_by_user
+        from chatclient.text import search_text, text_key
 
         ids = ids or IdMap()
+
+        def link(old: str | None) -> str | None:
+            # in a copy, never point at the original's chats
+            return ids.map.get(old or "") if ids.fresh else old
+
         repo = MemoryRepo(store)
         new_ids: dict[int, int] = {}
         for ev in lines:
             if ev.get("t") == "memory":
-                s = store.session_by_uuid(ids.ref(ev.get("session")))
-                mem = repo.add_memory(
-                    Scope(s.id if s else None, char.id), ev.get("content") or "",  # type: ignore[arg-type]
-                    kind=ev.get("kind") or "fact", importance=float(ev.get("importance") or 0.5),
-                    pinned=bool(ev.get("pinned")), day=ev.get("day"),
-                    story_time=ev.get("story_time"), place=ev.get("place"),
-                    people=ev.get("people") or [],
-                    source_message_id=store.message_id(ids.ref(ev.get("source"))),
-                    subject=ev.get("subject"), attribute=ev.get("attribute"),
-                    value=ev.get("value"), said_by=ev.get("said_by"), key=ev.get("slot"),
-                )  # fmt: skip
-                store.conn.execute(
-                    "UPDATE memories SET created_at = COALESCE(?, created_at), use_count = ? "
-                    "WHERE id = ?",
-                    (ev.get("at"), int(ev.get("use_count") or 0), mem.id),
-                )
-                if isinstance(ev.get("id"), int):
-                    new_ids[ev["id"]] = mem.id
+                row = {k: ev.get(k) for k in ("source", "said_by", "slot", "importance",
+                                              "superseded_by", "pinned")}  # fmt: skip
+                if not kept_by_user(row):
+                    continue
+                ev = {**ev, "text": ev.get("content"), "source": None, "locked": True}
             elif ev.get("t") == "summary":
+                if ev.get("kind") == "day":
+                    continue  # from the removed /day command
                 s = store.session_by_uuid(ids.ref(ev.get("session")))
                 if s is not None:
                     repo.add_summary(
                         s.id, ev.get("kind") or "segment", ev.get("content") or "",
                         start_message_id=store.message_id(ids.ref(ev.get("start"))),
                         end_message_id=store.message_id(ids.ref(ev.get("end"))),
-                        day=ev.get("day"),
                     )  # fmt: skip
-        for ev in lines:  # second pass: which memory replaced which
-            old, newer = ev.get("id"), ev.get("superseded_by")
-            if ev.get("t") == "memory" and old in new_ids and newer in new_ids:
+                continue
+            elif ev.get("t") != "note":
+                continue
+            text, deleted = ev.get("text") or "", bool(ev.get("deleted"))
+            if not text and not deleted:
+                continue
+            start, end = ([*(ev.get("span") or []), None, None])[:2]
+            cur = store.conn.execute(
+                'INSERT INTO notes(character_id, session_uuid, source_uuid, said_by, text, "key", '
+                'quote, start, "end", day, pinned, locked, deleted, created_at) '
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    char.id, link(ev.get("session")), link(ev.get("source")), ev.get("said_by"),
+                    text, ev.get("key") if deleted else text_key(text), ev.get("quote") or "",
+                    start, end, ev.get("day"), int(bool(ev.get("pinned"))),
+                    int(bool(ev.get("locked"))), int(deleted), ev.get("at") or to_iso(utcnow()),
+                ),
+            )  # fmt: skip
+            nid = int(cur.lastrowid or 0)
+            if not deleted:
                 store.conn.execute(
-                    "UPDATE memories SET superseded_by = ? WHERE id = ?",
-                    (new_ids[newer], new_ids[old]),
+                    "INSERT INTO notes_fts(rowid, norm_text) VALUES (?, ?)",
+                    (nid, search_text(text)),
+                )
+            if isinstance(ev.get("id"), int):
+                new_ids[ev["id"]] = nid
+        for ev in lines:  # second pass: which note replaced which
+            old, newer = ev.get("id"), ev.get("replaced_by")
+            if ev.get("t") == "note" and old in new_ids and newer in new_ids:
+                store.conn.execute(
+                    "UPDATE notes SET replaced_by = ? WHERE id = ?", (new_ids[newer], new_ids[old])
                 )
         return len(new_ids)
 
@@ -602,7 +639,7 @@ class Library:
     def export_character(
         self, store: Store, char: Character, dest: Path, *, chats: bool = True, memory: bool = True
     ) -> Path:
-        """A zip: card.json (+ chats/*.jsonl, memory.jsonl, images/). Private chats, and
+        """A zip: card.json (+ chats/*.jsonl, notes.jsonl, images/). Private chats, and
         the pictures drawn in them, stay home."""
         card_path = self.write_card(char)
         dest.mkdir(parents=True, exist_ok=True)
@@ -627,13 +664,157 @@ class Library:
                         if f.suffix in (".png", ".json") and picture not in private:
                             z.write(f, f"images/{f.name}", zipfile.ZIP_STORED)
             if memory and char.kind == "ai" and self._has_memory(store, char):
-                z.write(self.write_memory(store, char), MEMORY_FILE)
+                z.write(self.write_memory(store, char), NOTES_FILE)
         return out
+
+    def _content_dirs(self) -> tuple[Path, ...]:
+        return self.characters_dir, self.personas_dir, self.chats_dir
+
+    def export_all(self, store: Store, dest: Path, persona: str | None = None) -> Path:
+        """One zip with every character, persona and chat, notes and pictures included, to
+        be read back by ``import_all``. Private chats too: it is the user's own backup, and
+        what it left out would be lost. ``persona``: the id of the one in use."""
+        for char in store.all_characters():
+            if char.kind == "ai" and self._has_memory(store, char):
+                self.write_memory(store, char)
+        dest.mkdir(parents=True, exist_ok=True)
+        name = f"ChatClient-backup-{utcnow().astimezone(store.tz).date().isoformat()}"
+        out, n = dest / f"{name}.zip", 2
+        while out.exists():  # an earlier backup is never overwritten
+            out, n = dest / f"{name}-{n}.zip", n + 1
+        tmp = out.with_name(out.name + ".tmp")
+        try:
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr(BACKUP_FILE, json.dumps({"backup": LAYOUT_VERSION, "persona": persona}))
+                for base in self._content_dirs():
+                    for f in sorted(base.rglob("*")):
+                        if f.is_file() and f.suffix != ".tmp":
+                            how = zipfile.ZIP_STORED if f.suffix == ".png" else None
+                            z.write(f, f.relative_to(self.root).as_posix(), how)
+            os.replace(tmp, out)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return out
+
+    def import_all(self, store: Store, path: Path) -> Imported:
+        """Put back what a backup holds and is missing here. What is here stays as it is,
+        so importing the same backup twice changes nothing."""
+        got = Imported("backup", path.name)
+        added: set[str] = set()  # chats
+        notes: list[tuple[str, str]] = []  # for characters that are here: (id, notes.jsonl)
+        with zipfile.ZipFile(path) as z:
+            info = json.loads(z.read(BACKUP_FILE).decode("utf-8"))
+            if not isinstance(info, dict) or info.get("backup") != LAYOUT_VERSION:
+                raise ValueError("this backup was made by another version of the app")
+            if isinstance(info.get("persona"), str):
+                got.uuid = info["persona"]
+            folders: dict[tuple[str, str], dict[str, zipfile.ZipInfo]] = {}
+            plain: dict[str, zipfile.ZipInfo] = {}
+            for entry in z.infolist():
+                parts = _safe_parts(entry)
+                if parts is None:
+                    continue
+                if parts[0] == self.chats_dir.name and len(parts) == 2:
+                    plain[parts[1]] = entry
+                elif parts[0] in ("characters", "personas") and len(parts) > 2:
+                    folders.setdefault((parts[0], parts[1]), {})["/".join(parts[2:])] = entry
+
+            def put(entry: zipfile.ZipInfo, target: Path) -> None:
+                if target.exists():
+                    return
+                target.parent.mkdir(parents=True, exist_ok=True)
+                tmp = target.with_name(target.name + ".tmp")
+                with z.open(entry) as src, open(tmp, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                os.replace(tmp, target)
+
+            def put_chat(entry: zipfile.ZipInfo, target: Path) -> None:
+                with z.open(entry) as f:
+                    head = parse_lines(f.readline().decode("utf-8", "replace"))
+                suid = head[0].get("id") if head and head[0].get("t") == "session" else None
+                if not isinstance(suid, str) or not suid:
+                    log.warning("unreadable chat in the backup: %s", entry.filename)
+                elif suid in added or store.session_by_uuid(suid) or target.exists():
+                    got.skipped += 1
+                else:
+                    put(entry, target)
+                    added.add(suid)
+
+            for (top, name), files in folders.items():
+                kind = "user" if top == "personas" else "ai"
+                if CARD_FILE[kind] not in files:
+                    continue
+                try:
+                    card = Card.from_json(z.read(files[CARD_FILE[kind]]).decode("utf-8-sig"))
+                except ValueError:
+                    log.warning("unreadable card in the backup: %s/%s", top, name)
+                    continue
+                cid = card_id(card)
+                here = store.character_by_uuid(cid)
+                if here is not None:
+                    folder = self.folder(here)
+                    got.skipped += 1
+                    if cid and NOTES_FILE in files:
+                        notes.append((cid, z.read(files[NOTES_FILE]).decode("utf-8", "replace")))
+                else:
+                    folder = self._free_name(self.base(kind), name)
+                    got.characters += 1
+                for rel, entry in files.items():
+                    if rel.startswith("chats/"):
+                        if rel.endswith(".jsonl"):
+                            put_chat(entry, folder / rel)
+                    elif here is None or rel.startswith("images/"):
+                        put(entry, folder / rel)
+            for name, entry in plain.items():
+                if name.endswith(".jsonl"):
+                    put_chat(entry, self.chats_dir / name)
+        self.sync(store)  # the files are in place: take them in, as at start-up
+        for cid, text in notes:  # chats that came back to a character bring their notes
+            char = store.character_by_uuid(cid)
+            lines = [x for x in parse_lines(text) if x.get("session") in added]
+            if char is not None and lines:
+                self.load_memory(store, lines, char)
+                self.write_memory(store, char)
+        got.chats = len(added)
+        return got
+
+    def clear(self, store: Store, characters: bool) -> list[Path]:
+        """Delete the files of every chat, and with ``characters`` everything but exports
+        and settings. Returns the files that could not be deleted (open elsewhere)."""
+        left: list[Path] = []
+        if characters:
+            for base in self._content_dirs():
+                for item in list(base.iterdir()) if base.is_dir() else []:
+                    if item.is_dir() and not item.is_symlink():
+                        shutil.rmtree(item, ignore_errors=True)
+                    else:
+                        with suppress(OSError):
+                            item.unlink()
+                left += [f for f in base.rglob("*") if f.is_file()]
+            self._folders.clear()
+            return left
+        for f in self._chat_files():
+            try:
+                f.unlink()
+            except OSError:
+                left.append(f)
+        for char in store.all_characters():  # or the notes would come back from here
+            for name in (NOTES_FILE, LEGACY_MEMORY_FILE) if char.kind == "ai" else ():
+                path = self.folder(char) / name
+                if path.is_file():
+                    lines = parse_lines(path.read_text(encoding="utf-8"))
+                    kept = [x for x in lines if not x.get("session")]
+                    write_atomic(
+                        path, "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in kept)
+                    )
+        return left
 
     def import_path(self, store: Store, path: Path, kind: str = "ai") -> Imported:
         """A character package (.zip or folder), a card (.json/.png) or a chat (.jsonl)."""
         from chatclient.char_builder import read_card_file
 
+        if is_backup(path):
+            return self.import_all(store, path)
         if path.is_dir() or zipfile.is_zipfile(path):
             files = _read_package(path)
             name = CARD_FILE["user"] if CARD_FILE["user"] in files else CARD_FILE["ai"]
@@ -671,8 +852,9 @@ class Library:
             is_chat = name.startswith("chats/") and name.endswith(".jsonl")
             if is_chat and self.apply(store, parse_lines(files[name]), ids) is not None:
                 result.chats += 1
-        if MEMORY_FILE in files and kind == "ai":
-            result.memories = self.load_memory(store, parse_lines(files[MEMORY_FILE]), char, ids)
+        kept = files.get(NOTES_FILE) or files.get(LEGACY_MEMORY_FILE)
+        if kept and kind == "ai":
+            result.memories = self.load_memory(store, parse_lines(kept), char, ids)
             if store.files is not None:
                 self.write_memory(store, char)
         return result
@@ -685,6 +867,22 @@ class Library:
         copy = store.session_by_uuid(head.get("id")) is not None
         s = self.apply(store, events, IdMap(fresh=copy))
         return Imported("chat", (s.title if s else "") or "chat", chats=1, copy=copy)
+
+
+def is_backup(path: Path) -> bool:
+    if path.is_dir() or not zipfile.is_zipfile(path):
+        return False
+    with zipfile.ZipFile(path) as z:
+        return BACKUP_FILE in z.namelist()
+
+
+def _safe_parts(entry: zipfile.ZipInfo) -> tuple[str, ...] | None:
+    """The path of a file in a zip, or None when it could point outside our folders."""
+    name = entry.filename
+    if entry.is_dir() or "\\" in name or ":" in name or name.startswith("/"):
+        return None
+    parts = PurePosixPath(name).parts
+    return None if ".." in parts or not parts else parts
 
 
 def _read_pictures(path: Path) -> dict[str, bytes]:

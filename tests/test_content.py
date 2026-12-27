@@ -8,7 +8,6 @@ from tests.conftest import ALPHA
 from chatclient.config import Config, MemoryConfig, ProviderConfig
 from chatclient.core.chat import ChatError, ChatService, TurnResult
 from chatclient.memory.engine import MemoryEngine
-from chatclient.memory.repo import Scope
 from chatclient.providers.base import StreamEvent
 from chatclient.providers.echo import EchoProvider
 from chatclient.providers.registry import ProviderRegistry
@@ -61,7 +60,7 @@ def mem(store, monkeypatch):
 
     async def model(self, model, messages, params):
         seen.append(messages[-1].content)
-        text = '{"memories": []}' if "Return ONLY a JSON object" in messages[-1].content else "ok"
+        text = "ok"
         yield StreamEvent(text=text)
 
     monkeypatch.setattr(EchoProvider, "stream_chat", model)
@@ -90,24 +89,13 @@ async def test_going_private_forgets_what_memory_took(mem):
     chat, engine, _seen = mem
     s = chat.require_session()
     scope = engine.scope(s)
-    engine.repo.add_memory(scope, "Alpha likes rain.", day="2026-01-01")
+    engine.notes.add(scope, "Alpha likes rain.", day="2026-01-01")
     engine.repo.add_summary(
         s.id, "segment", "They talked.", start_message_id=None, end_message_id=None
     )
     chat.set_private(True)
-    assert engine.repo.list_memories(scope, 10) == []
+    assert engine.notes.all(scope) == []
     assert engine.repo.summaries(s.id, "segment") == []
-
-
-async def test_private_sessions_are_not_searched_or_indexed(mem):
-    chat, engine, _seen = mem
-    secret = chat.require_session()
-    await say(chat, "lighthouse secret")
-    chat.set_private(True)
-    other = chat.new_session(model="echo:echo", character_id=secret.character_id)
-    scope = Scope(other.id, secret.character_id)
-    assert secret.id not in engine.repo.scope_sessions(scope)
-    assert all(sid != secret.id for _t, _id, sid, _x in engine.repo.unindexed("m", 100))
 
 
 # ── declined replies ────────────────────────────────────────────────────────

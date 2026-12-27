@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from chatclient.characters import Card, Character
-from chatclient.text import normalize_for_search
+from chatclient.text import normalize_for_search, search_text, text_key
 from chatclient.timeutil import local_day, to_iso, utcnow
 
 if TYPE_CHECKING:
@@ -254,6 +254,83 @@ def _m008_no_scene(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE sessions DROP COLUMN scene_json")
 
 
+def kept_by_user(m: Any) -> bool:
+    """Of the memories made before notes existed: the ones the user pinned or wrote with
+    /memory add. Only these become notes. ``m``: a row, or a line of memory.jsonl."""
+    source = m["source_message_id"] if "source_message_id" in m.keys() else m["source"]  # noqa: SIM118
+    by_hand = source is None and not (m["said_by"] or m["slot"]) and m["importance"] == 0.8
+    return m["superseded_by"] is None and (bool(m["pinned"]) or by_hand)
+
+
+def _m009_notes(conn: sqlite3.Connection) -> None:
+    """Notes replace memories. The old tables stay as they are (a backup the app no longer
+    reads); what the user pinned or wrote by hand comes along."""
+    _run_script(
+        conn,
+        """
+        CREATE TABLE notes (
+          id INTEGER PRIMARY KEY,
+          character_id INTEGER REFERENCES characters(id) ON DELETE CASCADE,
+          session_uuid TEXT,
+          source_uuid TEXT,
+          said_by TEXT,
+          text TEXT NOT NULL,
+          "key" TEXT NOT NULL,
+          quote TEXT NOT NULL DEFAULT '',
+          start INTEGER,
+          "end" INTEGER,
+          day TEXT,
+          pinned INTEGER NOT NULL DEFAULT 0,
+          locked INTEGER NOT NULL DEFAULT 0,
+          deleted INTEGER NOT NULL DEFAULT 0,
+          replaced_by INTEGER,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX idx_notes_character ON notes(character_id);
+        CREATE INDEX idx_notes_session ON notes(session_uuid);
+        CREATE TABLE note_vectors (
+          note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+          model TEXT NOT NULL,
+          vector BLOB NOT NULL,
+          PRIMARY KEY (note_id, model)
+        );
+        CREATE TABLE note_reads (
+          session_uuid TEXT NOT NULL,
+          message_uuid TEXT NOT NULL,
+          content_key TEXT NOT NULL,
+          PRIMARY KEY (session_uuid, message_uuid)
+        );
+        DELETE FROM jobs WHERE kind NOT IN ('segment', 'synopsis')
+        """,
+    )
+    try:
+        conn.execute("CREATE VIRTUAL TABLE notes_fts USING fts5(norm_text, tokenize='trigram')")
+    except sqlite3.OperationalError:
+        conn.execute("CREATE VIRTUAL TABLE notes_fts USING fts5(norm_text, tokenize='unicode61')")
+    rows = conn.execute(
+        "SELECT m.*, s.uuid AS s_uuid, s.character_id AS s_char FROM memories m "
+        "LEFT JOIN sessions s ON s.id = m.session_id ORDER BY m.id"
+    ).fetchall()
+    for m in filter(kept_by_user, rows):
+        cur = conn.execute(
+            'INSERT INTO notes(character_id, session_uuid, said_by, text, "key", day, pinned, '
+            "locked, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)",
+            (m["character_id"] or m["s_char"], m["s_uuid"], m["said_by"], m["content"],
+             text_key(m["content"]), m["day"], m["pinned"], m["created_at"]),
+        )  # fmt: skip
+        conn.execute(
+            "INSERT INTO notes_fts(rowid, norm_text) VALUES (?, ?)",
+            (cur.lastrowid, search_text(m["content"])),
+        )
+
+
+def _m010_extractor(conn: sqlite3.Connection) -> None:
+    """Memory's writer is now called the extractor; the model chosen for it stays."""
+    conn.execute(
+        "UPDATE OR IGNORE kv SET key = 'memory_extractor_model' WHERE key = 'memory_writer_model'"
+    )
+
+
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m001_init,
     _m002_characters,
@@ -263,6 +340,8 @@ MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m006_files,
     _m007_no_conflicts,
     _m008_no_scene,
+    _m009_notes,
+    _m010_extractor,
 ]
 
 
@@ -365,12 +444,10 @@ class Store:
         path: Path | str,
         *,
         tz: tzinfo | None = None,
-        day_boundary: str = "04:00",
         library: Library | None = None,
     ):
         self.path = str(path)
         self.tz = tz
-        self.day_boundary = day_boundary
         # With a library, characters, personas and chats live in files (the source of
         # truth) and this database is their index. Without one (tests, the memory
         # evaluation), the database stands alone.
@@ -562,6 +639,7 @@ class Store:
                     f"(SELECT id FROM memories WHERE character_id = ?){extra}",
                     (character_id,),
                 )
+            self._drop_notes("character_id", character_id)
             self.conn.execute("DELETE FROM characters WHERE id = ?", (character_id,))
 
     def clear_builtin_key(self, character_id: int) -> None:
@@ -669,10 +747,21 @@ class Store:
             )
             self._set_log_size(session_id, size)
 
+    def _drop_notes(self, column: str, value: Any) -> None:
+        self.conn.execute(
+            f"DELETE FROM notes_fts WHERE rowid IN (SELECT id FROM notes WHERE {column} = ?)",
+            (value,),
+        )
+        self.conn.execute(f"DELETE FROM notes WHERE {column} = ?", (value,))  # vectors follow
+
     def forget_session_memory(self, session_id: int) -> None:
         """Drop everything memory derived from a session (notes, summaries, vectors,
         queued work). The messages themselves stay."""
+        s = self.get_session(session_id)
         with self.tx():
+            if s is not None:
+                self._drop_notes("session_uuid", s.uuid)
+                self.conn.execute("DELETE FROM note_reads WHERE session_uuid = ?", (s.uuid,))
             self.conn.execute(
                 "DELETE FROM memories_fts WHERE rowid IN "
                 "(SELECT id FROM memories WHERE session_id = ?)",
@@ -685,11 +774,16 @@ class Store:
                 (f"memory_cursor:{session_id}", f"reflect_cursor:{session_id}:None"),
             )
 
-    def delete_session(self, session_id: int) -> None:
+    def delete_session(self, session_id: int, *, keep_notes: bool = False) -> None:
+        """``keep_notes``: the character still remembers what was said there (also used
+        when a chat is only read in again from its file)."""
         s = self.get_session(session_id)
         if s is not None and self.files is not None:
             self.files.remove_chat(self, s)
         with self.tx():
+            if s is not None and not keep_notes:
+                self._drop_notes("session_uuid", s.uuid)
+                self.conn.execute("DELETE FROM note_reads WHERE session_uuid = ?", (s.uuid,))
             self.conn.execute(
                 "DELETE FROM messages_fts WHERE rowid IN "
                 "(SELECT id FROM messages WHERE session_id = ?)",
@@ -704,8 +798,49 @@ class Store:
             self.conn.execute(
                 "UPDATE sessions SET head_message_id = NULL WHERE id = ?", (session_id,)
             )
+            # Unlink them too: deleting a parent deletes its child, and so on, and SQLite
+            # gives up after 1000 of those in a row (a long chat).
+            self.conn.execute(
+                "UPDATE messages SET parent_id = NULL WHERE session_id = ?", (session_id,)
+            )
             self.conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             self.conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+            # The next new chat may get the same number: not with this one's unsent text.
+            self.conn.execute("DELETE FROM kv WHERE key = ?", (f"draft:{session_id}",))
+
+    def wipe(self, characters: bool) -> None:
+        """Empty the index of every chat and its notes; ``characters``: of the characters,
+        the personas and everything else too. Settings (kv) stay. The files are the
+        library's to delete."""
+        noted, remembered = "", ""
+        if not characters:
+            noted = " WHERE session_uuid IS NOT NULL"
+            remembered = " WHERE session_id IS NOT NULL"
+        with self.tx():
+            for sql in (
+                f"DELETE FROM notes_fts WHERE rowid IN (SELECT id FROM notes{noted})",
+                f"DELETE FROM notes{noted}",  # vectors follow
+                f"DELETE FROM memories_fts WHERE rowid IN (SELECT id FROM memories{remembered})",
+                f"DELETE FROM memories{remembered}",
+                "DELETE FROM note_reads",
+                "DELETE FROM embeddings",
+                "DELETE FROM jobs",
+                "DELETE FROM summaries",
+                "DELETE FROM messages_fts",
+                "UPDATE sessions SET head_message_id = NULL",
+                "UPDATE messages SET parent_id = NULL",
+                "DELETE FROM messages",
+                "DELETE FROM sessions",
+                "DELETE FROM kv WHERE key GLOB 'draft:*' OR key GLOB '*_cursor:*'",
+            ):
+                self.conn.execute(sql)
+            if characters:
+                self.conn.execute("DELETE FROM entities")
+                self.conn.execute("DELETE FROM characters")
+        # Deleted text stays in the database file until it is written anew.
+        with suppress(sqlite3.OperationalError):
+            self.conn.execute("VACUUM")
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
 
     # ── messages ────────────────────────────────────────────────────────────
 
@@ -727,7 +862,7 @@ class Store:
     ) -> Message:
         created = created_at or to_iso(utcnow())
         if day is None:
-            day = local_day(utcnow(), self.tz, self.day_boundary).isoformat()
+            day = local_day(utcnow(), self.tz).isoformat()
         message_uuid = message_uuid or new_uuid()
         size = self._append(
             session_id,

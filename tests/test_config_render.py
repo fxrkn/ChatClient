@@ -34,10 +34,29 @@ def test_the_retired_language_setting_is_ignored(tmp_path):
     assert load_config(path).ui.theme  # loads; the old key is dropped
 
 
+def test_notes_are_per_chat_even_with_an_older_config(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[memory]\nscope = "character"\n', encoding="utf-8")
+    assert load_config(path).memory.scope == "session"
+
+
+def test_the_old_name_of_the_extractor_still_works(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[models]\nwriter = "cloud:good"\n', encoding="utf-8")
+    assert load_config(path).models.extractor == "cloud:good"
+
+
 def test_help_and_unknown_keys():
     text = help_text(Translator())
     assert text.startswith("Commands") and "/continue" in text and "Ctrl+P" in text
     assert "/lang" not in text
+    assert "/providers" not in text and "/help all" in text  # the short list
+    assert text.count("\n  /") <= 15
+    every = help_text(Translator(), "all")
+    assert "/providers" in every and "/switch" not in every and "/sessions" not in every
+    pic = help_text(Translator(), "pic")
+    assert "/pic lora" in pic and "/chats" not in pic
+    assert "/help all" in help_text(Translator(), "nonsense")
     assert Translator()("missing-key") == "missing-key"
 
 

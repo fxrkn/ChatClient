@@ -7,6 +7,9 @@ Notes for current Claude models:
 - Top-level automatic prompt caching is enabled: long, stable chat histories are
   re-read from cache, which cuts both cost and time-to-first-token.
 - Server-side refusal fallbacks are enabled for models that support them.
+- Background tasks ask for no reasoning (``params.reasoning is False``): it is switched off
+  where the model allows that, elsewhere the token limit gets room for it.
+- A JSON schema is sent as a structured output, without the limits the API rejects.
 """
 
 from __future__ import annotations
@@ -31,6 +34,8 @@ from chatclient.providers.base import (
 log = logging.getLogger(__name__)
 
 DEFAULT_MAX_TOKENS = 16000  # thinking tokens count toward this, so keep it generous
+CAN_SKIP_THINKING = {"claude-haiku-5-5"}  # accept thinking: disabled (at effort high or below)
+THINKING_ROOM = 4000  # tokens on top of a task's own limit where thinking stays on
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 FALLBACK_MODELS = {
     "claude-fable-5-2",
@@ -39,6 +44,35 @@ FALLBACK_MODELS = {
     "claude-opus-5",
     "claude-sonnet-5-5",
 }
+
+
+_SCHEMA_LIMITS = {
+    "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+    "minLength", "maxLength", "minItems", "maxItems",
+}  # fmt: skip
+
+
+def to_anthropic_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """The schema without what structured outputs reject: limits move to the description
+    and every object is closed. (The SDK's transform_schema fails on ``["string", "null"]``.)"""
+    out: dict[str, Any] = {}
+    limits: list[str] = []
+    for key, value in schema.items():
+        if key in _SCHEMA_LIMITS:
+            limits.append(f"{key}: {value}")
+        elif key == "properties":
+            out[key] = {name: to_anthropic_schema(sub) for name, sub in value.items()}
+        elif key == "items":
+            out[key] = to_anthropic_schema(value)
+        elif key in ("anyOf", "allOf"):
+            out[key] = [to_anthropic_schema(sub) for sub in value]
+        else:
+            out[key] = value
+    if limits:
+        out["description"] = f"{out.get('description', '')} ({', '.join(limits)})".strip()
+    if out.get("type") == "object":
+        out["additionalProperties"] = False
+    return out
 
 
 def to_anthropic_messages(
@@ -95,9 +129,20 @@ class AnthropicProvider(Provider):
             req["system"] = system
         if params.stop:
             req["stop_sequences"] = params.stop
+        no_thinking = params.reasoning is False and model in CAN_SKIP_THINKING
+        if params.reasoning is False and not (extras and no_thinking):
+            req["max_tokens"] += THINKING_ROOM
         if extras:
-            if self.config.effort:
-                req["output_config"] = {"effort": self.config.effort}
+            effort = "low" if params.reasoning is False else self.config.effort
+            if effort:
+                req["output_config"] = {"effort": effort}
+            if no_thinking:
+                req["thinking"] = {"type": "disabled"}
+            if params.json_schema:
+                req.setdefault("output_config", {})["format"] = {
+                    "type": "json_schema",
+                    "schema": to_anthropic_schema(params.json_schema),
+                }
             if self.config.refusal_fallback and model in FALLBACK_MODELS:
                 req["betas"] = [FALLBACK_BETA]
                 req["fallbacks"] = "default"
@@ -112,7 +157,7 @@ class AnthropicProvider(Provider):
             try:
                 stream = await self.client.beta.messages.create(**req)
             except anthropic.BadRequestError as e:
-                # An optional feature (effort / fallbacks) may not be supported by this
+                # An optional feature (effort / schema / fallbacks) may not be supported by this
                 # model; retry once without them before surfacing the error.
                 has_extras = "output_config" in req or "fallbacks" in req
                 if attempt == 0 and has_extras:

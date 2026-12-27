@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import unicodedata
 
@@ -22,6 +23,17 @@ def normalize_for_search(text: str) -> str:
     t = "".join(ch for ch in t if not unicodedata.combining(ch))
     t = t.translate(_EXTRA_FOLD)
     return _WS.sub(" ", t).strip()
+
+
+def search_text(text: str) -> str:
+    """Normalised for matching; apostrophes joined ("Bodrum'da" → "bodrumda")."""
+    return normalize_for_search(text).replace("'", "")
+
+
+def text_key(text: str) -> str:
+    """A fingerprint: equal for sentences that differ only in case, accents, punctuation."""
+    words = " ".join(re.findall(r"\w+", search_text(text)))
+    return hashlib.sha256(words.encode("utf-8")).hexdigest()[:32]
 
 
 def estimate_tokens(text: str) -> int:

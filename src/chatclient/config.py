@@ -78,14 +78,16 @@ class ContextConfig(_Strict):
 
 class ModelsConfig(_Strict):
     chat: str = ""  # "provider:model"; empty = last used, else auto-detect
-    utility: str = ""  # used later for summaries / memory extraction
+    utility: str = ""  # story summaries, picture prompts; empty = the chat model
+    # Memory's two models. Empty = that part doesn't run (never another model by itself).
+    selector: str = ""  # picks from the notes that no longer fit in the prompt; small, fast
+    extractor: str = ""  # turns the conversation into notes; what it gets wrong stays
     # if a free OpenRouter model is busy, switch to another one. Off by default: another
     # model mid-chat changes the character's voice without the user choosing it
     free_fallback: bool = False
 
 
 class UIConfig(_Strict):
-    show_stats: bool = True
     theme: str = DEFAULT_THEME  # soft | warm | nord | rose | light | classic
     colors: dict[str, str] = Field(default_factory=dict)  # per-colour overrides of the theme
     clear_on_start: bool = True
@@ -126,25 +128,16 @@ class UIConfig(_Strict):
 
 class MemoryConfig(_Strict):
     timezone: str = "auto"  # "auto" = system timezone, or an IANA name like "Europe/Istanbul"
-    day_boundary: str = "04:00"  # a chat at 01:30 still belongs to the previous day
-    enabled: bool = True  # long-term memory: summaries and remembered facts
-    scope: Literal["character", "session"] = (
-        "character"  # share memories across a character's chats
-    )
-    every_exchanges: int = Field(default=1, ge=1)  # memory pass after this many replies
+    enabled: bool = True  # long-term memory: notes and the story so far
+    # Each chat is its own story with its own notes. "character" (notes shared by all chats
+    # with a character) is only for --eval-memory; in config.toml it is ignored.
+    scope: Literal["character", "session"] = "session"
+    wait: float = Field(default=2.0, ge=0, le=60)  # seconds a reply waits for the selector
+    write_after_tokens: int = Field(default=1500, ge=200)  # new text before notes are made
     embeddings: str = "auto"  # semantic search: auto | off | fastembed[:model] | ollama:<model>
-    keep_recent_messages: int = Field(default=12, ge=2)  # never summarised away / recalled twice
+    keep_recent_messages: int = Field(default=12, ge=2)  # never summarised away
     summarize_after_tokens: int = Field(default=1500, ge=200)  # older text before a summary
-    recall_tokens: int = Field(default=600, ge=0)  # budget for recalled memories per turn
     summary_tokens: int = Field(default=900, ge=0)  # budget for the "story so far"
-
-    @field_validator("day_boundary")
-    @classmethod
-    def _check_boundary(cls, v: str) -> str:
-        hh, _, mm = v.partition(":")
-        if not (hh.isdigit() and mm.isdigit() and 0 <= int(hh) < 24 and 0 <= int(mm) < 60):
-            raise ValueError("day_boundary must look like HH:MM")
-        return v
 
 
 class RoleplayConfig(_Strict):
@@ -203,7 +196,6 @@ DEFAULT_CONFIG_TOML = '''\
 # system_prompt = """..."""   # uncomment to replace the default system prompt
 
 [ui]
-show_stats = true        # show token count and speed after each reply
 theme = "soft"           # soft | warm | nord | rose | light | classic  (try them live with /theme)
 clear_on_start = true    # start with a clean screen
 max_width = 90           # reading width of replies (characters)
@@ -225,7 +217,10 @@ typing_indicator = true  # "<name> is typing… 2.1s" while waiting
 
 [models]
 chat = ""                # empty = last used model, otherwise auto-detect a local server
-utility = ""             # model for background memory work; empty = the chat model
+utility = ""             # story summaries, picture prompts; empty = the chat model
+selector = ""            # memory: only for very many notes, picks from those that don't fit
+extractor = ""           # memory: makes notes from the chat. Pick a good one: its mistakes stay
+                         # (both can be set in the app: /memory selector, /memory extractor)
 free_fallback = false    # true: a busy free OpenRouter model is swapped for a working one (see /free)
 
 [generation]             # unset = the model's own settings; override per session with /set
@@ -240,7 +235,7 @@ free_fallback = false    # true: a busy free OpenRouter model is swapped for a w
 [context]
 max_tokens = 8192        # prompt budget for system prompt + history
 
-[roleplay]               # character chats (/char)
+[roleplay]               # character chats
 stop_at_user_turn = true # cut the reply if the model starts writing your lines
 content = "standard"     # "mature": adult fiction, no lectures or disclaimers (see /content)
 # rules = """..."""      # replace the built-in narration rules
@@ -257,14 +252,13 @@ inline = "auto"          # show pictures in the terminal (Sixel): "auto", "sixel
 open = false             # also open them in the image viewer (always done when not inline)
 
 [memory]
-enabled = true           # long-term memory: summaries and remembered facts
-scope = "character"      # character = a character remembers you across all your chats with it
-every_exchanges = 1      # update memory after every N replies (runs in the background)
-embeddings = "auto"      # meaning-based recall: auto (local model, ~0.2 GB once) | off
-recall_tokens = 600      # space for recalled memories in each prompt
+enabled = true           # long-term memory: notes and the story so far
+wait = 2                 # seconds a reply waits for the selector; 0 = never (its pick then helps
+                         # the next reply)
+write_after_tokens = 1500  # make notes after this much new text (and when you leave the chat)
+embeddings = "auto"      # finding notes by meaning: auto (local model, ~0.2 GB once) | off
 summary_tokens = 900     # space for the "story so far"
 timezone = "auto"        # or e.g. "Europe/Istanbul"
-day_boundary = "04:00"
 
 # ── Local providers ──────────────────────────────────────────────────────────
 [providers.ollama]
@@ -317,11 +311,31 @@ context_tokens = 32000
 # Settings that existed once and were removed: still accepted in older config files
 # (ignored), so updating ChatClient never stops it from starting.
 RETIRED_KEYS = {
-    "memory": ("brief", "brief_timeout"),
+    "memory": (
+        "brief",
+        "brief_timeout",
+        "day_boundary",
+        "every_exchanges",
+        "recall_tokens",
+        "scope",
+    ),
     "roleplay": ("rewrite_repeats", "reminder"),
-    "ui": ("language",),
+    "ui": ("language", "show_stats"),
     "models": ("refusal_fallback",),
 }
+
+# Settings that got another name: the old one still works in older config files.
+RENAMED_KEYS = {"models": {"writer": "extractor"}}
+
+
+def _rename_old(data: dict) -> None:
+    for section, names in RENAMED_KEYS.items():
+        table = data.get(section)
+        if isinstance(table, dict):
+            for old, new in names.items():
+                if old in table:
+                    value = table.pop(old)
+                    table.setdefault(new, value)
 
 
 def _drop_retired(data: dict) -> None:
@@ -347,6 +361,7 @@ def load_config(path: Path, *, create: bool = True) -> Config:
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}: {e}") from e
     _drop_retired(data)
+    _rename_old(data)
     try:
         return Config.model_validate(data)
     except ValidationError as e:

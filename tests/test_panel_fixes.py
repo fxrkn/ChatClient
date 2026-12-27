@@ -79,7 +79,7 @@ async def test_ctrl_c_in_the_delete_confirmation_aborts_and_the_app_lives(
         await until(lambda: repl.t("aborted") in flat(view) and not view.is_busy())
         assert view.app.is_running
         assert chat.store.get_session(sid) is not None
-        await send("/help")
+        await send("/help all")
         await until(lambda: "/layout" in flat(view) and not view.is_busy())
 
 
@@ -153,7 +153,7 @@ async def test_older_messages_have_no_duplicates_or_stray_sessions(chat, tmp_pat
         view.load_older()
         assert "tok" not in flat(view) and view.hidden_before == 0
 
-        await send(f"/switch {first}")  # back: shown from the top again, once
+        await send(f"/chats {first}")  # back: shown from the top again, once
         await until(lambda: view.shown_session == first and not view.is_busy())
         assert view.hidden_before == 24
         assert flat(view).count("tok29tok") == 1 and flat(view).count("tok24tok") == 1
@@ -209,6 +209,7 @@ async def test_a_click_only_clears_and_the_wheel_still_scrolls(chat, tmp_path, m
         ctrl.mouse_handler(mouse(MouseEventType.MOUSE_UP, 1, 1, MouseButton.NONE))
         assert view.selection.span() is None and len(copied) == 1
         assert not any("reverse" in s for s, _ in view._visible()[0])
+        view.log.write("\nmore" * 100)  # (what fits on the screen does not scroll)
         ctrl.mouse_handler(mouse(MouseEventType.SCROLL_UP, 0, 0, MouseButton.NONE))
         assert view.scroll == panel_mod.WHEEL_STEP
 

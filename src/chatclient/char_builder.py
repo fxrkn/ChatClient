@@ -58,22 +58,6 @@ def options(key: str) -> list[Option]:
     return OPTIONS[key]
 
 
-def parse_choice(answer: str, opts: Sequence[Option], max_n: int) -> list[str]:
-    """ "1,3" → the phrases of options 1 and 3; anything else is the user's own words."""
-    answer = answer.strip()
-    if not answer:
-        return []
-    nums = [p for p in re.split(r"[,\s]+", answer) if p]
-    if all(n.isdigit() for n in nums):
-        picked = []
-        for n in nums[:max_n]:
-            i = int(n) - 1
-            if 0 <= i < len(opts) and opts[i].phrase not in picked:
-                picked.append(opts[i].phrase)
-        return picked
-    return [answer]
-
-
 ADULT_AGE = 18
 
 

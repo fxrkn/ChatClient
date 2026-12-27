@@ -1,4 +1,4 @@
-"""/char and /persona commands (mixed into the REPL)."""
+"""/new, /char and /persona commands (mixed into the REPL)."""
 
 from __future__ import annotations
 
@@ -12,12 +12,7 @@ from rich.text import Text
 
 from chatclient.char_builder import (
     FIELD_TASKS,
-    WizardAnswers,
-    age_ok,
-    build_card,
     generate_field,
-    options,
-    parse_choice,
     read_card_file,
     safe_filename,
     write_card_file,
@@ -33,7 +28,8 @@ from chatclient.core.chat import ChatError
 from chatclient.providers.base import ProviderError
 from chatclient.providers.registry import parse_model_ref
 from chatclient.theme import character_color, rich_style, valid_color
-from chatclient.ui.picker import PickItem
+from chatclient.ui.char_form import CharacterForm
+from chatclient.ui.picker import PickItem, matching
 
 if TYPE_CHECKING:
     from chatclient.ui.repl import Repl
@@ -49,7 +45,7 @@ EDITABLE_FIELDS = (
 )
 
 CHAR_SUBCOMMANDS = (
-    "list", "new", "use", "show", "edit", "color", "ai", "import", "export", "delete",
+    "list", "new", "show", "edit", "color", "ai", "import", "export", "delete",
 )  # fmt: skip
 
 
@@ -71,9 +67,9 @@ class CharacterCommands:
     """Mixin for :class:`Repl`; relies on its ``chat``, ``t``, ``console`` and helpers."""
 
     async def ask(self: Repl, question: str, default: str = "") -> str:
-        self.heading(question)
         if self.panel is not None:  # the panel layout asks in its own input box
             return (await self.panel.ask(question, default)).strip()
+        self.heading(question)
         session: PromptSession[str] = PromptSession(key_bindings=_ask_bindings(), multiline=True)
         return (await session.prompt_async("  › ", default=default)).strip()
 
@@ -102,11 +98,8 @@ class CharacterCommands:
                 self.list_chars()
             case "new" | "create":
                 await self.create_char()
-            case "use" | "start":
-                if rest:
-                    self.start_char(self.require_char(rest))
-                elif (char := await self.pick_char()) is not None:
-                    self.start_char(char)
+            case "use" | "start":  # the name /new <name> had before
+                await self.new_command(rest)
             case "color" | "colour":
                 self.char_color(rest)
             case "show":
@@ -117,7 +110,7 @@ class CharacterCommands:
             case "edit":
                 await self.edit_char(self.require_char(rest) if rest else self.chat.character())
             case "delete" | "rm":
-                await self.delete_char(self.require_char(rest))
+                await self.delete_char(self.require_char(rest) if rest else self.chat.character())
             case "ai":
                 await self.char_ai(rest)
             case "import":
@@ -125,8 +118,42 @@ class CharacterCommands:
             case "export":
                 self.export_char(rest)
             case _:
-                # "/char <name>" is a shortcut for "/char use <name>"
-                self.start_char(self.require_char(arg))
+                # A name alone: who that is. It opens no chat: a new one would have no notes.
+                char = self.require_char(arg)
+                self.show_card(char.card)
+                self.info(self.t("char_go", name=char.name))
+
+    async def new_command(self: Repl, arg: str) -> None:
+        """/new [name]: always a new chat; without a name it asks with whom."""
+        char = self.chat.store.find_character(arg, "ai") if arg else None
+        if char is None:
+            current = self.chat.require_session().character_id
+            chars = self.chat.store.list_characters("ai")
+            chars.sort(key=lambda c: c.id != current)  # who this chat is with comes first
+            items = [PickItem(c.id, c.name, ", ".join(c.card.tags[:3])) for c in chars]
+            if arg:
+                if not matching(items, arg):
+                    raise ChatError(self.t("char_not_found", ref=arg))
+            elif not chars:
+                self.start_plain()
+                return
+            else:
+                items.append(PickItem(0, self.t("plain_chat")))
+            chosen = await self.pick(self.t("pick_char"), items, current or 0, arg)
+            if chosen == 0:
+                self.start_plain()
+                return
+            char = self.chat.store.get_character(chosen)
+            if char is None:  # cancelled
+                return
+        self.start_char(char)
+
+    def start_plain(self: Repl) -> None:
+        s = self.chat.new_session()
+        self.reset_chat_area()
+        self.info(self.t("new_session", id=s.id))
+        if s.model is None:
+            self.warn(self.t("no_model"))
 
     async def pick_char(self: Repl) -> Character | None:
         chars = self.chat.store.list_characters("ai")
@@ -181,10 +208,11 @@ class CharacterCommands:
     def start_char(self: Repl, char: Character) -> None:
         self.chat.new_session(character_id=char.id)
         self.reset_chat_area()
-        self.info(self.t("char_started", name=char.name, id=self.chat.require_session().id))
+        with self.story():
+            self.info(self.t("char_started", name=char.name, id=self.chat.require_session().id))
+            self.show_history(3, top=True)
         if self.chat.require_session().model is None:
             self.warn(self.t("no_model"))
-        self.show_history(3, top=True)
 
     def show_card(self: Repl, card: Card) -> None:
         for f in EDITABLE_FIELDS:
@@ -197,62 +225,18 @@ class CharacterCommands:
         if content := card_content(card):
             self.info(f"content: {content}")
 
-    async def ask_choice(self: Repl, question: str, key: str, max_n: int = 1) -> list[str]:
-        opts = options(key)
-        menu = "   ".join(f"{i}) {o.label}" for i, o in enumerate(opts, 1))
-        hint = self.t("choice_hint_multi", n=max_n) if max_n > 1 else self.t("choice_hint")
-        self.heading(question)
-        self.console.print(f"  {menu}", style=self.style("text"), markup=False)
-        if self.panel is not None:
-            answer = await self.panel.ask(f"{question}  ({hint})")
-        else:
-            session: PromptSession[str] = PromptSession(
-                key_bindings=_ask_bindings(), multiline=True
-            )
-            answer = await session.prompt_async(f"  {hint} › ")
-        return parse_choice(answer, opts, max_n)
-
     async def create_char(self: Repl) -> None:
-        """Wizard: multiple choice (or your own words) → template card; no LLM needed."""
-        t = self.t
-        try:
-            name = await self.ask(t("q_name"))
-            if not name:
-                self.info(t("aborted"))
-                return
-            a = WizardAnswers(name=name)
-            content = await self.ask_choice(t("q_content", name=name), "content")
-            a.content = "mature" if content == ["mature"] else "standard"
-            # identity
-            while True:
-                a.age = await self.ask(
-                    t("q_age_mature" if a.content == "mature" else "q_age", name=name)
-                )
-                if age_ok(a.age, a.content):
-                    break
-                self.warn(t("age_adult_needed"))
-            a.gender = await self.ask_choice(t("q_gender", name=name), "gender")
-            a.who = await self.ask(t("q_who", name=name))
-            a.start = await self.ask(t("q_start", name=name, user=self.chat.user_name()))
-            card = build_card(a)
-            if await self.confirm(t("q_ai_help", name=name)):
-                await self.ai_fill(card, "first_mes")
-            if not card.first_mes:
-                card.first_mes = await self.ask(t("q_first_mes", name=name))
-            self.show_card(card)
-            if not await self.confirm(t("q_save_char", name=name)):
-                self.info(t("char_not_saved"))
-                return
-        except (KeyboardInterrupt, EOFError):
-            self.info(t("aborted"))
+        """Every question on one screen (see char_form); no model is needed."""
+        if not self.panel_possible():
+            raise ChatError(self.t("home_impossible"))
+        form = CharacterForm(self)
+        done = await form.run()
+        if done is None:
+            self.info(self.t("aborted"))
             return
-        char = self.chat.store.add_character("ai", card)
-        self.info(t("char_created", name=name, id=char.id))
-        try:
-            start = await self.confirm(t("q_start_now", name=name))
-        except (KeyboardInterrupt, EOFError):
-            return
-        if start:
+        char = self.chat.store.add_character("ai", form.card())
+        self.info(self.t("char_created", name=char.name, id=char.id))
+        if done == "start":
             self.start_char(char)
 
     async def confirm(self: Repl, question: str, default: bool = True) -> bool:
@@ -312,7 +296,10 @@ class CharacterCommands:
         lib = self.chat.store.library
         try:
             if lib is not None:  # a package (.zip/folder), a card or a chat
-                self.report_import(lib.import_path(self.chat.store, path, kind))
+                got = lib.import_path(self.chat.store, path, kind)
+                if got.kind == "backup":
+                    self.chat.persona_from_backup(got.uuid)
+                self.report_import(got)
                 return
             card = read_card_file(path)
         except (ValueError, UnicodeDecodeError, OSError) as e:
@@ -321,6 +308,11 @@ class CharacterCommands:
         self.info(self.t("char_imported", name=card.name, id=char.id))
 
     def report_import(self: Repl, got: Any) -> None:
+        if got.kind == "backup":
+            self.info(self.t("imported_backup", chars=got.characters, chats=got.chats))
+            if got.skipped:
+                self.info(self.t("imported_backup_skipped", n=got.skipped))
+            return
         self.info(
             self.t(f"imported_{got.kind}", name=got.name, chats=got.chats, memories=got.memories)
             + (self.t("imported_copy") if got.copy else "")
@@ -362,17 +354,29 @@ class CharacterCommands:
         self.chat.store.update_character(char.id, card)
         self.info(self.t("char_saved", name=card.name))
 
-    async def delete_char(self: Repl, char: Character) -> None:
-        used = self.chat.store.sessions_using(char.id)
-        try:
-            answer = await self.ask(self.t("confirm_delete_char", name=char.name, n=used))
-        except (KeyboardInterrupt, EOFError):
-            answer = ""
-        if answer.lower() not in ("y", "yes", "e", "evet"):
+    async def delete_char(self: Repl, char: Character | None) -> None:
+        """The character and every chat with it, after a yes in a list to pick from."""
+        if char is None:
+            raise ChatError(self.t("char_none"))
+        chats = self.chat.chats_with(char)
+        self.warn(self.t("delete_char_warning", name=char.name, n=len(chats)))
+        self.info(self.t("delete_char_keep", name=char.name))
+        if any(s.private for s in chats):
+            self.info(self.t("delete_char_private"))
+        choices = [  # Enter alone cancels
+            PickItem(False, self.t("delete_char_no")),
+            PickItem(True, self.t("delete_char_yes", name=char.name, n=len(chats))),
+        ]
+        if not await self.pick(self.t("confirm_delete_char", name=char.name), choices):
             self.info(self.t("aborted"))
             return
+        await self.stop_background()
+        was_open = self.chat.require_session().character_id == char.id
         self.chat.delete_character(char)
-        self.info(self.t("char_deleted", name=char.name))
+        if was_open:
+            self.reset_chat_area()  # the next chat can have the number of the old one
+            self.print_session_header()
+        self.info(self.t("char_deleted", name=char.name, n=len(chats)))
 
     async def persona_command(self: Repl, arg: str) -> None:
         sub = arg.strip().lower()

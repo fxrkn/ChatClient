@@ -289,7 +289,8 @@ async def play(config: Config, sc: RpScenario, models_dir: Path, memory: bool) -
                            freshness.repetition(result.text, earlier[-4:]), "", asks)
                 )  # fmt: skip
                 if engine is not None:
-                    await engine.run_all()  # memory catches up between turns, as when idle
+                    engine.leave(chat.refresh())
+                    await engine.run_all()  # memory catches up between turns
         finally:
             await registry.aclose()
             store.close()

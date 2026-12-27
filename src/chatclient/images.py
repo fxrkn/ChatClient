@@ -666,7 +666,7 @@ class ImageMaker:
         workflow = self._workflow()
         char = self.chat.character()
         if char is None:
-            raise ImageError("pictures are made in character chats (/char)")
+            raise ImageError("pictures are made in character chats (/new)")
         mature = self.chat.content_mode() == "mature"
         check_adult(char.card, mature)
         wish, exact = split_wish(wish)
@@ -703,7 +703,7 @@ class ImageMaker:
         workflow = self._workflow()
         char = self.chat.character()
         if char is None:
-            raise ImageError("pictures are made in character chats (/char)")
+            raise ImageError("pictures are made in character chats (/new)")
         check_adult(char.card, self.chat.content_mode() == "mature")
         try:
             saved = json.loads(source.with_suffix(".json").read_text(encoding="utf-8"))

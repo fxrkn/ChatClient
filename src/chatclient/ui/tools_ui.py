@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 import shutil
 import subprocess
@@ -50,10 +52,11 @@ class ToolCommands:
                     self.info(self.t("aborted"))
                     return
                 new = self.chat.replace_reply(text)
-                sys.stdout.write("\n")
-                self.write_message(
-                    self.assistant_label(new.model), self.assistant_color(), new.content
-                )
+                if self.panel is not None:
+                    self.redraw_chat()
+                else:
+                    sys.stdout.write("\n")
+                    self.write_messages([new])
                 self.info(self.t("edit_reply_saved"))
                 return
             msg = self.chat.last_user_message()
@@ -66,6 +69,11 @@ class ToolCommands:
         if not text or text == msg.content.strip():
             self.info(self.t("aborted"))
             return
+        if self.panel is not None:  # the new message in the old one's place
+            ids = [m.id for m in self.chat.history()]
+            self.redraw_chat(skip=len(ids) - ids.index(msg.id))
+            with self.story():
+                self.write_message(self.user_label(), self.theme.user, text)
         await self.reply(lambda r: self.chat.edit_and_resend(text, r))
 
     # ── /ooc ────────────────────────────────────────────────────────────────
@@ -74,6 +82,9 @@ class ToolCommands:
         if not text.strip():
             raise ChatError(self.t("ooc_usage"))
         message = f"(OOC: {text.strip()})"
+        if self.panel is not None:  # (in one column the typed line is there)
+            with self.story():
+                self.write_message(self.user_label(), self.theme.user, message)
         await self.reply(lambda r: self.chat.send(message, r))
 
     # ── /note ───────────────────────────────────────────────────────────────
@@ -126,6 +137,9 @@ class ToolCommands:
         if fmt == "markdown":
             fmt = "md"
         lib = self.chat.store.library
+        if fmt == "all":
+            self.export_all()
+            return
         if fmt == "jsonl" and lib is not None:
             # the chat's own file: re-importable anywhere with /import
             s = self.chat.refresh()
@@ -139,7 +153,7 @@ class ToolCommands:
             self.info(self.t("exported", path=str(path)))
             return
         if fmt not in FORMATS:
-            raise ChatError(self.t("export_usage", formats=", ".join([*FORMATS, "jsonl"])))
+            raise ChatError(self.t("export_usage", formats=", ".join([*FORMATS, "jsonl", "all"])))
         title, subtitle, items = self._export_parts()
         content = render(fmt, title, subtitle, items)
         name = f"{safe_filename(title)[:60]}-{date.today().isoformat()}.{fmt}"
@@ -147,6 +161,53 @@ class ToolCommands:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
         self.info(self.t("exported", path=str(path)))
+
+    def export_all(self: Repl) -> None:
+        """Every character, persona and chat in one file; /import reads it back."""
+        store = self.chat.store
+        if store.library is None:
+            raise ChatError(self.t("export_empty"))
+        persona = self.chat.default_persona()
+        try:
+            path = store.library.export_all(
+                store, self.paths.data_dir / "exports", persona.uuid if persona else None
+            )
+        except OSError as e:
+            raise ChatError(self.t("export_failed", error=str(e))) from e
+        self.info(self.t("exported", path=str(path)))
+        self.info(self.t("exported_all"))
+
+    async def stop_background(self: Repl) -> None:
+        """Before deleting: nothing may write to a chat or a folder that is going away."""
+        jobs = [t for t in (self.pic_task, self.job_task) if t is not None and not t.done()]
+        for task in jobs:
+            task.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+
+    async def delete_all(self: Repl, what: str) -> None:
+        """/delete all | chats. Typed out to confirm: there is no way back."""
+        everything, store = what == "all", self.chat.store
+        phrase = f"delete {what}"
+        chats = len(store.all_sessions())
+        chars = len(store.all_characters())
+        question = self.t(f"confirm_delete_{what}", chats=chats, chars=chars, phrase=phrase)
+        try:
+            answer = await self.ask(question)
+        except (KeyboardInterrupt, EOFError):
+            answer = ""
+        if " ".join(answer.lower().split()) != phrase:
+            self.info(self.t("aborted"))
+            return
+        await self.stop_background()
+        left = self.chat.delete_all(characters=everything)
+        self.last_result = None
+        with contextlib.suppress(OSError):  # what was typed, for the ↑ key
+            self.paths.history_file.write_text("", encoding="utf-8")
+        self.reset_chat_area()  # the new chat can have the number of the old one
+        self.print_session_header()
+        self.info(self.t(f"deleted_{what}", chats=chats, chars=chars))
+        if left:
+            self.warn(self.t("delete_left", n=len(left), path=str(left[0])))
 
     def import_command(self: Repl, arg: str) -> None:
         """Anything exported before: a character package, a card, or a chat file."""
@@ -203,7 +264,7 @@ class ToolCommands:
             self.info(self.t("content_mode", mode=self.chat.content_mode()))
 
     def utility_command(self: Repl, arg: str) -> None:
-        """/utility [provider:model | chat | reset]: the model for memory work."""
+        """/utility [provider:model | chat | reset]: the model for summaries and other small jobs."""
         value = arg.strip()
         if value.lower() in ("reset", "default", "off", "none"):
             self.chat.set_utility_model(None)
@@ -217,10 +278,6 @@ class ToolCommands:
             self.info(self.t("utility_set", model=current))
         else:
             self.info(self.t("utility_chat", model=chat_model or "-"))
-        engine = self.chat.memory
-        if value and engine is not None:
-            engine.failures = 0  # a new model gets a fresh start (and a fresh warning)
-            self.memory_warned = False
 
     # ── Ctrl+P command palette ──────────────────────────────────────────────
 
@@ -233,5 +290,5 @@ class ToolCommands:
             return None
         if doc.args:
             return doc.command + " "
-        await self.handle_command(doc.command)
+        await self.run_command(doc.command)
         return None
