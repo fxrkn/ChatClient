@@ -9,12 +9,13 @@ import getpass
 import logging
 import os
 import sys
+import tomllib
 import warnings
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from chatclient import __version__
-from chatclient.config import Config, ConfigError, load_config
+from chatclient import __version__, selfupdate
+from chatclient.config import DEFAULT_CONFIG_TOML, Config, ConfigError, load_config
 from chatclient.core.chat import ChatError, ChatService, TurnResult
 from chatclient.i18n import Translator
 from chatclient.keys import SOURCE_KEYCHAIN, KeyStore
@@ -40,6 +41,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("-p", "--prompt", help="send one message, print the reply, and exit")
     p.add_argument("--home", help="keep config and data in this directory")
     p.add_argument("--set-key", metavar="PROVIDER", help="store an API key in the OS keychain")
+    p.add_argument("--update", action="store_true", help="install the newest version")
+    p.add_argument(
+        "--uninstall", action="store_true", help="remove ChatClient (asks about your data)"
+    )
     p.add_argument("--debug", action="store_true", help="verbose logging to the log file")
     p.add_argument(
         "--eval-roleplay",
@@ -101,6 +106,8 @@ def main(argv: list[str] | None = None) -> int:
     _configure_stdio()
     args = parse_args(argv)
     paths = resolve_paths(args.home)
+    if args.update or args.uninstall:  # before anything is opened or made
+        return selfupdate.update() if args.update else uninstall(paths)
     paths.ensure()
     setup_logging(paths, args.debug)
 
@@ -122,6 +129,15 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(run(args, config, paths, t, notes))
     except KeyboardInterrupt:
         return 130
+
+
+def uninstall(paths: AppPaths) -> int:
+    try:
+        config = load_config(paths.config_file, create=False)
+    except ConfigError:
+        config = Config()
+    known = {*tomllib.loads(DEFAULT_CONFIG_TOML)["providers"], *config.providers}
+    return selfupdate.uninstall(paths, known)
 
 
 def set_key(provider: str, config: Config, keys: KeyStore) -> int:

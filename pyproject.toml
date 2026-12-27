@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "chatclient"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Lightweight terminal AI chat for conversation, storytelling and roleplay, with long-term memory."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -38,6 +38,9 @@ Repository = "https://github.com/fxrkn/ChatClient"
 
 [project.scripts]
 chatclient = "chatclient.app:main"
+
+[tool.hatch.version]
+path = "src/chatclient/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/chatclient"]

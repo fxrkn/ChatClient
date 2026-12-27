@@ -9,6 +9,7 @@ leads to a list, that list in ``Home.page``.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -21,7 +22,7 @@ from prompt_toolkit.layout import HSplit, Layout, VerticalAlign, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
 
-from chatclient import greetings
+from chatclient import greetings, selfupdate
 from chatclient.i18n import COMMAND_DOCS, HOME_DOCS, CommandDoc
 from chatclient.ui.bigtext import big_text
 from chatclient.ui.picker import Picker, PickItem
@@ -306,9 +307,17 @@ class Home:
             rows = self._command_rows(page, size.columns)
         else:
             rows = self._rows(page)
-        art = big_text(self.greeting, size.columns - 4, size.rows - len(rows) - 4)
+        news = self._news() if len(self.pages) == 1 else []
+        art = big_text(self.greeting, size.columns - 4, size.rows - len(rows) - len(news) - 4)
         head: list[StyleAndTextTuples] = [[("class:accent", line)] for line in art]
-        return [*_centred(head, size.columns), [], [], *_centred(rows, size.columns)]
+        below = _centred(news, size.columns)
+        return [*_centred(head, size.columns), [], [], *_centred(rows, size.columns), *below]
+
+    def _news(self) -> list[StyleAndTextTuples]:
+        version = selfupdate.newer(self.repl.chat.store)
+        if not version:
+            return []
+        return [[], [("class:picker.hint", self.repl.t("home_update", version=version))]]
 
     def _command_rows(self, page: CommandPage, columns: int) -> list[StyleAndTextTuples]:
         """Always the same size, so nothing moves while typing."""
@@ -388,8 +397,11 @@ class HomeScreen:
         greeting = greetings.choose(store.kv_get(GREETING_KEY))
         store.kv_set(GREETING_KEY, greeting)
         command = False  # start in the command line
+        news = asyncio.ensure_future(selfupdate.look(store))
         while True:
-            go = await Home(self, greeting, command).app.run_async()
+            app = Home(self, greeting, command).app
+            news.add_done_callback(lambda _, app=app: app.invalidate())
+            go = await app.run_async()
             command = False
             if go is None or go.kind == "quit":
                 self.running = False
