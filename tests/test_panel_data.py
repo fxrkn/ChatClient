@@ -37,7 +37,7 @@ def test_character_memories_and_picture(chat, tmp_path):
     s = chat.require_session()
     scope = chat.memory.scope(s)
     for i in range(7):
-        chat.memory.repo.add_memory(scope, f"fact {i}", kind="preference")
+        chat.memory.notes.add(scope, f"fact {i}")
     pic = tmp_path / "shot.png"
 
     d = panel_data(chat, pic)

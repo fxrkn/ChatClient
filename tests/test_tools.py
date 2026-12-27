@@ -33,7 +33,7 @@ async def drain(agen):
 async def run_keys(chat, tmp_path, keys):
     paths = resolve_paths(tmp_path)
     paths.ensure()
-    repl = Repl(chat, Translator(), paths, show_stats=True)
+    repl = Repl(chat, Translator(), paths)
     with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
         inp.send_text(keys)
         await repl.run([])
@@ -167,13 +167,13 @@ async def test_repl_edit_reply_and_no_lang_command(chat, tmp_path, capsys):
 
 async def test_palette_runs_or_prefills(chat, tmp_path, capsys):
     keys = (
-        "\x10" + "sessions\r"  # Ctrl+P, filter, Enter → runs /sessions
+        "\x10" + "providers\r"  # Ctrl+P, filter, Enter → runs /providers
         "\x10" + "ooc\r" + "test\r"  # Ctrl+P → /ooc needs an argument → prefilled
         "/quit\r"
     )
     await run_keys(chat, tmp_path, keys)
     out = ANSI.sub("", capsys.readouterr().out)
-    assert "updated" in out  # /sessions table header
+    assert "endpoint" in out  # /providers table header
     assert chat.last_user_message().content == "(OOC: test)"
 
 

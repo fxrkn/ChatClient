@@ -1,4 +1,5 @@
-"""Which model does the background work (memory, summaries, refusal checks)."""
+"""Which model does the small side jobs: story summaries, picture prompts. (Memory's
+selector and extractor have their own settings, see chatclient.memory.engine.)"""
 
 from __future__ import annotations
 

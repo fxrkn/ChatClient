@@ -1,38 +1,32 @@
 ## Setup
 
-### Requirements
-
-- Python 3.11 or newer
-- Windows 10/11, Linux or macOS, with a terminal that supports ANSI colours
-  (Windows Terminal recommended on Windows)
-
 ### Install
 
 Windows (PowerShell):
 
 ```powershell
-git clone https://github.com/fxrkn/ChatClient.git
-cd ChatClient
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e .
-.\.venv\Scripts\chatclient.exe
+irm https://raw.githubusercontent.com/fxrkn/ChatClient/main/install.ps1 | iex
 ```
 
 Linux / macOS:
 
 ```bash
-git clone https://github.com/fxrkn/ChatClient.git
-cd ChatClient
-python3 -m venv .venv
-.venv/bin/pip install -e .
-.venv/bin/chatclient
+curl -LsSf https://raw.githubusercontent.com/fxrkn/ChatClient/main/install.sh | sh
 ```
 
-On Debian/Ubuntu, `python3 -m venv` needs the `python3-venv` package
-(`sudo apt install python3-venv`).
+Then type `chatclient`. On the first start it asks which model to use and helps you make a
+character.
 
-To type `chatclient` without the path, activate the environment first:
-`.\.venv\Scripts\Activate.ps1` (Windows) or `source .venv/bin/activate` (Linux/macOS).
+You need nothing else: the script gets [uv](https://docs.astral.sh/uv/), which brings its own
+Python and keeps ChatClient apart from everything else on the computer (about 250 MB). It works
+on Windows 10/11, Linux and macOS; on Windows, Windows Terminal is the best place to run it.
+
+| | |
+|---|---|
+| Update | close ChatClient and run the same line again |
+| Uninstall | `uv tool uninstall chatclient` |
+
+Neither touches your characters, chats and settings (see [Data](#data)).
 
 The first run creates a commented config file; `/config` inside the app shows where it is.
 
@@ -64,62 +58,60 @@ Characters, personas and chats are plain files in your user data folder
 (Windows: `%LOCALAPPDATA%\ChatClient`, Linux: `~/.local/share/ChatClient`):
 
 ```
-characters/<name>/card.json, chats/*.jsonl, memory.jsonl
+characters/<name>/card.json, chats/*.jsonl, notes.jsonl
 personas/<name>/persona.json
 plain-chats/*.jsonl          (chats without a character)
 ```
 
 `/open` shows a folder, `/char export` and `/import` move characters and chats between
-machines. For a portable install (e.g. on a USB stick), create an empty file named
-`portable` next to the `.venv` folder: data then goes to `ChatClientData` beside it.
+machines. For a portable install (e.g. on a USB stick), install from the source (see
+[Development](#development)) and create an empty file named `portable` next to the `.venv` folder: data then goes to `ChatClientData` beside it.
+
+### Memory
+
+In a long chat the character still knows what happened early on, once you choose the model
+that makes the notes, a good one:
+
+```
+/memory extractor
+```
+
+How it works: [DOCUMENTATION.md](DOCUMENTATION.md#memory).
 
 ### Pictures (optional)
 
-With a local [ComfyUI](https://github.com/comfyanonymous/ComfyUI) running, a character
-chat can show the scene. In ComfyUI, export your workflow with **Save (API Format)**
-(enable Dev mode in the settings), then in ChatClient:
-
 ```
-/pic setup "C:\path\to\workflow.json"
-/pic                       # draw the current moment (in the background)
-/pic close-up, from above  # with a wish (the model works it into the prompt)
-/pic smiling +pov, from below   # after "+": tags used exactly as written
-/pic extra my_lora_trigger      # tags added to every picture of this character
-/pic look                  # the character's fixed look, used in every picture
-/pic show                  # show the latest picture again
-/pic again                 # redraw it with another seed (no new prompt: quicker)
-/pic auto on               # a picture by itself when the model sees a new moment
+/pic setup            # a wizard: local (ComfyUI) or online (an image model)
+/pic                  # draw the current moment, in the background
 ```
 
-The workflow can be changed from here, without wiring nodes in ComfyUI:
-
-```
-/pic info                  # what it uses now
-/pic model                 # list the checkpoints; /pic model <n or name> to switch
-/pic lora                  # list the LoRAs; /pic lora <name> 0.7 to add, /pic lora off
-/pic vpred on              # needed by v-prediction checkpoints (their name usually says vpred)
-/pic set cfg=7 steps=24 sampler=dpmpp_2m scheduler=karras size=512x768
-```
+Local pictures need a running [ComfyUI](https://github.com/comfyanonymous/ComfyUI); the
+wizard makes the workflow. To use your own, save it with **Save (API Format)** and give
+the file: `/pic setup "C:\path\to\workflow.json"`.
 
 Pictures appear inside the terminal where it can draw them (Sixel: Windows Terminal
-1.22+, WezTerm, foot, mlterm…); elsewhere they open in the image viewer. Set
-`inline = "sixel"` to force it, or `"off"` to always use the viewer.
-
-`[images]` in the config holds the ComfyUI address and the prompt style (`tags` for
-SD 1.5 / SDXL / Pony, `natural` for Flux). Pictures are saved in the character's folder.
+1.22+, WezTerm, foot, mlterm…); elsewhere they open in the image viewer. All commands:
+[DOCUMENTATION.md](DOCUMENTATION.md#pictures).
 
 ### Development
 
 ```bash
-pip install -e ".[dev]"
-pytest
-ruff check src tests
+git clone https://github.com/fxrkn/ChatClient.git
+cd ChatClient
+python -m venv .venv                 # Python 3.11 or newer
+.venv/bin/pip install -e ".[dev]"    # Windows: .venv\Scripts\pip
+.venv/bin/pytest
+.venv/bin/ruff check src tests
 ```
 
-Measuring with real models (local ones are fine):
+`CHATCLIENT_SOURCE=<folder or zip address>` makes the install scripts use another copy, for
+example your own.
+
+Measuring with real models (online ones cost money):
 
 ```bash
-chatclient --eval-memory -m ollama:qwen3.5:4b          # the memory brief
+chatclient --eval-selector --selector ollama:qwen3.5:4b   # does it pick the right notes?
+chatclient --eval-memory -m <chat model> --selector <model> --extractor <model>
 chatclient --eval-roleplay -m <chat model> --judge <judge model>
 chatclient --eval-roleplay ... --compare roleplay-<earlier>.json   # before/after a change
 chatclient --regrade roleplay-<earlier>.json --judge <model>       # same replies, new judge

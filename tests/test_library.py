@@ -12,7 +12,7 @@ from chatclient.characters import Card
 from chatclient.config import Config, ProviderConfig
 from chatclient.core.chat import ChatService, TurnResult
 from chatclient.library import Library, card_id
-from chatclient.memory.repo import MemoryRepo, Scope
+from chatclient.memory.notes import NoteStore, Scope
 from chatclient.providers.echo import EchoProvider
 from chatclient.providers.registry import ProviderRegistry
 from chatclient.storage import Store
@@ -195,13 +195,13 @@ async def test_existing_database_is_written_out_on_first_run(tmp_path, monkeypat
     beta = old.add_character("ai", Card(name="Beta", description="d"))
     chat.new_session(model="echo:echo", character_id=beta.id)
     await say(chat, "kept")
-    MemoryRepo(old).add_memory(Scope(chat.require_session().id, beta.id), "Beta likes tea.")
+    NoteStore(old).add(Scope(chat.require_session().uuid, beta.id), "Beta likes tea.")
     old.close()
 
     _lib, store, _chat = open_home(root)  # first run with files
     assert (root / "characters" / "Beta" / "card.json").is_file()
     assert len(list((root / "characters" / "Beta" / "chats").glob("*.jsonl"))) == 1
-    assert "Beta likes tea." in (root / "characters" / "Beta" / "memory.jsonl").read_text("utf-8")
+    assert "Beta likes tea." in (root / "characters" / "Beta" / "notes.jsonl").read_text("utf-8")
     store.close()
     (root / "index.db").unlink()  # and everything comes back from the files alone
     _lib, store, chat = open_home(root)
@@ -209,9 +209,7 @@ async def test_existing_database_is_written_out_on_first_run(tmp_path, monkeypat
     chat.open_session(store.latest_session().id)
     assert [m.role for m in chat.history()] == ["user", "assistant"]
     assert chat.history()[0].content == "kept"
-    assert [m.content for m in MemoryRepo(store).list_memories(Scope(0, beta.id))] == [
-        "Beta likes tea."
-    ]
+    assert [n.text for n in NoteStore(store).current(Scope("", beta.id))] == ["Beta likes tea."]
     store.close()
 
 
@@ -220,15 +218,13 @@ async def test_export_and_import_on_another_machine(home, tmp_path):
     alpha = store.add_character("ai", ALPHA)
     chat.new_session(model="echo:echo", character_id=alpha.id)
     await say(chat, "remember the lighthouse")
-    MemoryRepo(store).add_memory(
-        Scope(chat.require_session().id, alpha.id), "They saw a lighthouse."
-    )
+    NoteStore(store).add(Scope(chat.require_session().uuid, alpha.id), "They saw a lighthouse.")
     chat.new_session(model="echo:echo", character_id=alpha.id)
     chat.set_private(True)
     await say(chat, "a secret")
     out = lib.export_character(store, store.get_character(alpha.id), tmp_path / "out")
     names = zipfile.ZipFile(out).namelist()
-    assert "card.json" in names and "memory.jsonl" in names
+    assert "card.json" in names and "notes.jsonl" in names
     assert sum(n.startswith("chats/") for n in names) == 1  # the private chat stays home
 
     other_lib, other, other_chat = open_home(tmp_path / "other")
@@ -238,7 +234,7 @@ async def test_export_and_import_on_another_machine(home, tmp_path):
     assert a2.uuid == alpha.uuid  # same character on both machines
     other_chat.open_session(other.latest_session().id)
     assert "remember the lighthouse" in [m.content for m in other_chat.history()]
-    assert (tmp_path / "other" / "characters" / "Alpha" / "memory.jsonl").is_file()
+    assert (tmp_path / "other" / "characters" / "Alpha" / "notes.jsonl").is_file()
     other.close()
 
 
@@ -341,3 +337,64 @@ async def test_pictures_travel_with_the_character(home, tmp_path):
     got = tmp_path / "other" / "characters" / "Alpha" / "images" / "shown.png"
     assert got.read_bytes() == b"PNG1"
     other.close()
+
+
+async def test_notes_survive_losing_the_database(home):
+    root, _lib, store, chat = home
+    alpha = store.add_character("ai", ALPHA)
+    chat.new_session(model="echo:echo", character_id=alpha.id)
+    await say(chat, "I moved to Bristol")
+    scope = Scope(chat.require_session().uuid, alpha.id)
+    notes = NoteStore(store)
+    source = chat.last_user_message()
+    old = notes.add(scope, "Sam lives in Leeds.", pinned=True)
+    notes.add(scope, "Sam lives in Bristol.", source=source, quote="moved to Bristol",
+              span=(2, 18), day="2026-01-02", replaces=old.id)  # fmt: skip
+    gone = notes.add(scope, "Sam has a secret.", source=source, quote="I moved", span=(0, 7))
+    notes.delete(gone.id)
+    path = _lib.write_memory(store, alpha)
+    assert "secret" not in path.read_text("utf-8")  # deleted means deleted, in the file too
+    store.close()
+    (root / "index.db").unlink()
+
+    _lib, store, _chat = open_home(root)
+    notes = NoteStore(store)
+    (now,) = notes.current(scope)
+    assert (now.text, now.quote, now.source_uuid) == (
+        "Sam lives in Bristol.", "moved to Bristol", source.uuid
+    )  # fmt: skip
+    assert [n.text for n in notes.listed(scope) if n.outdated] == ["Sam lives in Leeds."]
+    assert notes.search(scope, "bristol") == [now.id]
+    known = notes.all(scope)
+    assert notes.repeats(known, "Sam has a secret.", source, (0, 7))  # and it stays away
+    store.close()
+
+
+async def test_a_copys_notes_dont_point_at_the_original(home, tmp_path):
+    _root, lib, store, chat = home
+    alpha = store.add_character("ai", ALPHA)
+    chat.new_session(model="echo:echo", character_id=alpha.id)
+    await say(chat, "I like tea")
+    s = chat.require_session()
+    notes = NoteStore(store)
+    notes.add(Scope(s.uuid, alpha.id), "Sam likes tea.", source=chat.last_user_message(),
+              quote="I like tea", span=(0, 10))  # fmt: skip
+    out = lib.export_character(store, store.get_character(alpha.id), tmp_path / "out")
+    assert lib.import_path(store, out).copy
+    copy = next(c for c in store.list_characters("ai") if c.id != alpha.id)
+    (note,) = notes.current(Scope("", copy.id))
+    assert note.session_uuid not in (None, s.uuid)
+    assert store.session_by_uuid(note.session_uuid).character_id == copy.id
+
+
+async def test_a_private_chat_leaves_the_old_memory_file_too(home):
+    root, _lib, store, chat = home
+    alpha = store.add_character("ai", ALPHA)
+    chat.new_session(model="echo:echo", character_id=alpha.id)
+    await say(chat, "hi")
+    old = root / "characters" / "Alpha" / "memory.jsonl"
+    mine = {"t": "memory", "session": chat.require_session().uuid, "content": "A secret."}
+    other = {"t": "memory", "session": "another", "content": "Fine."}
+    old.write_text(json.dumps(mine) + "\n" + json.dumps(other) + "\n", "utf-8")
+    chat.set_private(True)
+    assert json.loads(old.read_text("utf-8")) == other

@@ -1,8 +1,8 @@
 """The panel layout: the chat on the left, the character on the right, input below.
 
 A full-screen prompt_toolkit application wrapped around the same Repl: everything the
-Repl prints (replies as they stream, notes, command output) goes into the chat area,
-so every command works unchanged. Questions (wizards, pickers, confirmations) are
+Repl prints while a reply is written goes into the chat area; what a command prints is
+shown above the input box, or on a page in front of the chat when it is long (``aside``). Questions (wizards, pickers, confirmations) are
 asked in the input box itself, so the screen never has to switch back and forth.
 """
 
@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+import sys
 import textwrap
+from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -22,7 +24,7 @@ from prompt_toolkit.completion import Completer
 from prompt_toolkit.data_structures import Point
 from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Condition
-from prompt_toolkit.formatted_text import ANSI, StyleAndTextTuples, to_formatted_text
+from prompt_toolkit.formatted_text import ANSI, HTML, StyleAndTextTuples, to_formatted_text
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import (
@@ -44,10 +46,12 @@ from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from chatclient.core.chat import ChatError
 from chatclient.panel_data import panel_data
 from chatclient.providers.base import ProviderError
+from chatclient.theme import RESET, ansi
 from chatclient.ui import sixel
+from chatclient.ui.picker import Picker, PickItem
+from chatclient.ui.reader import SHORT_ROWS, Page, is_long, plain, rows_of
 
 if TYPE_CHECKING:
-    from chatclient.ui.picker import PickItem
     from chatclient.ui.repl import Repl
 
 KEEP_CHARS = 250_000  # the chat area keeps this much text (older scrolls away)
@@ -283,10 +287,20 @@ class PanelView:
         self.question = ""  # a question asked in the input box (wizards, pickers…)
         self._answer: asyncio.Future[str] | None = None
         self._password = False
+        self.picker: Picker | None = None  # a list to choose from, above the input box
         self.busy: asyncio.Future[None] | None = None  # the line being handled
         self._thumb: tuple[str, int, int, list[StyleAndTextTuples]] | None = None
         self._view: tuple[Any, StyleAndTextTuples, int] = (None, [], 0)
         self.selection = Selection()  # text selected with the mouse
+        # What commands print stays out of the chat area: a short message shows above the
+        # input box for a while, a long one is a page in front of the chat (Esc closes it).
+        self.notice = ""
+        self._notice_timer: asyncio.TimerHandle | None = None
+        self.page: Page | None = None
+        self.running: ChatLog | None = None  # the output of the command running now
+        self._answered = 0  # how much of it was there when the last question was asked
+        self._shown = 0  # changes whenever the chat area shows another text
+        self._chat_window: Window | None = None
         self.hidden_before = 0  # messages of this chat above what the chat area holds
         self.shown_session: int | None = None  # the chat the chat area belongs to
         # The picture, drawn by the terminal itself (Sixel) over blank panel lines:
@@ -296,6 +310,7 @@ class PanelView:
         self._drawn: tuple[Any, ...] | None = None
         self._encoded: tuple[tuple[str, int, int], str] | None = None
         self._last_size: tuple[int, int] | None = None
+        self._last_height = 0  # of the chat area
         # The side panel scrolls on its own: lines hidden above, the lines the picture
         # takes (it starts on the first), the chat the offset belongs to, its window.
         self.side_scroll = 0
@@ -310,6 +325,7 @@ class PanelView:
             complete_while_typing=True,
             history=FileHistory(str(repl.paths.history_file)),
         )
+        self.input.on_text_changed += self._filter_picker
         self.app: Application[None] = self._build()
 
     # ── sizes ───────────────────────────────────────────────────────────────
@@ -379,12 +395,19 @@ class PanelView:
     def _visible(self) -> tuple[StyleAndTextTuples, int]:
         """The lines up to the scroll position (the window shows their end)."""
         sel = self.selection
-        key = (self.log.version, self.scroll, sel.rev)
+        page, live = self.page, self._live()
+        source: Any = page.top if page else live.version if live else self.log.version
+        key = (self._shown, page is None, live is None, source, self.scroll, sel.rev,
+               self._page_size())  # fmt: skip
         if self._view[0] != key:
-            lines = self.log.text.split("\n")
-            self.scroll = min(self.scroll, max(0, len(lines) - 1))
-            end = len(lines) - self.scroll
-            sel.first = max(0, end - RENDER_LINES)
+            lines = self._lines()
+            if page is not None:  # from its first visible line on
+                sel.first, end = page.top, page.top + RENDER_LINES
+            else:
+                if not live:
+                    self.scroll = min(self.scroll, self.max_scroll())
+                end = len(lines) - (0 if live else self.scroll)
+                sel.first = max(0, end - RENDER_LINES)
             part = lines[sel.first : end]
             fragments = to_formatted_text(ANSI("\n".join(part)))
             span = sel.span()
@@ -397,8 +420,87 @@ class PanelView:
                     (span[0][0] - sel.first, span[0][1]),
                     (span[1][0] - sel.first, span[1][1]),
                 )
-            self._view = (key, fragments, len(part) - 1)
+            self._view = (key, fragments, 0 if page is not None else len(part) - 1)
         return self._view[1], self._view[2]
+
+    def _lines(self) -> list[str]:
+        """The lines of what the chat area shows."""
+        if self.page is not None:
+            return self.page.lines
+        return (self._live() or self.log).text.split("\n")
+
+    # ── what commands print ─────────────────────────────────────────────────
+
+    def _live(self) -> ChatLog | None:
+        """The running command's output, once it is too long for the notice."""
+        log = self.running
+        return log if log is not None and is_long(log.text, self.chat_width()) else None
+
+    @contextlib.contextmanager
+    def aside(self, title: str) -> Iterator[None]:
+        """Runs a command: what it prints is shown while it runs, and at the end becomes a
+        notice or a page. (Repl.story() is the way into the chat area.)"""
+        self.clear_aside()
+        self.running = log = ChatLog(self.invalidate)
+        self._answered, self.repl.warned = 0, False
+        before, sys.stdout = sys.stdout, log  # type: ignore[assignment]
+        done = False
+        try:
+            yield
+            done = True
+        finally:
+            sys.stdout = before
+            self.running = None
+            self._switched()
+            # What led to a question has been read by now.
+            text = log.text[self._answered :].strip("\n")
+            if done and plain(text).strip():
+                if is_long(text, self.chat_width()):
+                    dim = ansi(self.repl.theme.dim)
+                    self.page = Page(f"{dim}› {title}{RESET}\n\n{text}")
+                else:
+                    self.show_notice(text, stay=self.repl.warned)
+
+    def _switched(self) -> None:
+        """The chat area shows another text: a selection was on the old one."""
+        self._shown += 1
+        self.selection.clear()
+        self.invalidate()
+
+    def close_page(self) -> None:
+        if self.page is not None:
+            self.page = None
+            self._switched()
+
+    def clear_aside(self) -> None:
+        self.close_page()
+        self.show_notice("")
+
+    def tell(self, text: str, color: str, stay: bool = False) -> None:
+        self.show_notice(f"{ansi(color)}{text}{RESET}", stay)
+
+    def show_notice(self, text: str, stay: bool = False) -> None:
+        """Above the input box, as long as it takes to read; ``stay`` (a warning): until the
+        next line is sent."""
+        self.notice = text
+        if self._notice_timer is not None:
+            self._notice_timer.cancel()
+            self._notice_timer = None
+        if text and not stay:
+            seconds = 5 + len(plain(text)) / 25
+            loop = asyncio.get_running_loop()
+            self._notice_timer = loop.call_later(seconds, self.show_notice, "")
+        self.invalidate()
+
+    def _notice_text(self) -> str:
+        """What is above the input box now."""
+        if self.running is not None and plain(self.running.text).strip():
+            return "" if self._live() else self.running.text.strip("\n")
+        return self.notice
+
+    def _page_size(self) -> tuple[int, int]:
+        info = self._chat_window.render_info if self._chat_window is not None else None
+        return self.chat_width(), info.window_height if info else max(1, self.size()[1] - 3)
 
     # ── selecting and copying text ──────────────────────────────────────────
 
@@ -441,7 +543,7 @@ class PanelView:
         if span is None:
             return ""
         (r0, c0), (r1, c1) = span
-        raw = self.log.text.split("\n")[r0 : r1 + 1]
+        raw = self._lines()[r0 : r1 + 1]
         plain = "".join(f[1] for f in to_formatted_text(ANSI("\n".join(raw)))).split("\n")
         if not plain:
             return ""
@@ -451,8 +553,6 @@ class PanelView:
 
     def copy(self, text: str) -> None:
         """To the clipboard (as /copy does) and a short note in the status line."""
-        import sys
-
         from chatclient.ui import clipboard
 
         real, sys.stdout = sys.stdout, _TerminalWriter(self.app.output)  # type: ignore[assignment]
@@ -481,14 +581,31 @@ class PanelView:
 
     def toolbar(self) -> Any:
         note = self.selection.note
-        return [("class:accent", f" {note} ")] if note else self.repl.toolbar()
+        return [("class:accent", f" {note} ")] if note else HTML(self.repl.bar())
+
+    def max_scroll(self) -> int:
+        """Scrolled back this far, the first line is at the top of a full screen: there is
+        nothing above it, so scrolling on would only empty the screen from below."""
+        width, height = self._page_size()
+        lines = self.log.text.split("\n")
+        used = 0
+        for i, line in enumerate(lines):
+            used += rows_of(line, width)
+            if used > height:
+                return len(lines) - max(1, i)
+        return 0  # all of it fits
 
     def scroll_by(self, lines: int) -> None:
         """Positive: back in time. Past the top, older messages are brought in."""
+        if self.page is not None:
+            self.page.move(-lines, *self._page_size())
+            self.invalidate()
+            return
         self.scroll = max(0, self.scroll + lines)
         total = self.log.text.count("\n") + 1
         if lines > 0 and self.hidden_before and self.scroll + self.size()[1] >= total:
             self.load_older()
+        self.scroll = min(self.scroll, self.max_scroll())
         self.invalidate()
 
     def load_older(self) -> None:
@@ -504,8 +621,6 @@ class PanelView:
         if not older:
             return
         page = ChatLog()
-        import sys
-
         real, sys.stdout = sys.stdout, page  # type: ignore[assignment]
         try:
             self.repl.write_messages(older)
@@ -524,12 +639,14 @@ class PanelView:
             sel.rev += 1
 
     def _scroll_note(self) -> StyleAndTextTuples:
+        if self.page is not None:
+            return [("class:accent", f" {self.repl.t('page_hint')} ")]
         return [("class:panel.dim", f" ↓ {self.repl.t('panel_scrolled')} ")] if self.scroll else []
 
     # ── layout ──────────────────────────────────────────────────────────────
 
     def _build(self) -> Application[None]:
-        chat = Window(
+        chat = self._chat_window = Window(
             ScrollableText(
                 self,
                 text=lambda: self._visible()[0],
@@ -567,6 +684,22 @@ class PanelView:
             ),
             filter=Condition(lambda: self._dragging),
         )
+        notice = ConditionalContainer(
+            Window(
+                FormattedTextControl(lambda: ANSI(self._notice_text())),
+                height=Dimension(min=1, max=SHORT_ROWS),
+                dont_extend_height=True,
+                wrap_lines=True,
+            ),
+            filter=Condition(lambda: bool(self._notice_text())),
+        )
+        note = ConditionalContainer(
+            Window(
+                FormattedTextControl(lambda: [("class:note", f" {self.repl.note_line()}")]),
+                height=1,
+            ),
+            filter=Condition(lambda: bool(self.repl.note_line())),
+        )
         question = ConditionalContainer(
             Window(
                 FormattedTextControl(lambda: [("class:accent", " " + self.question)]),
@@ -574,6 +707,13 @@ class PanelView:
                 wrap_lines=True,
             ),
             filter=Condition(lambda: bool(self.question)),
+        )
+        choices = ConditionalContainer(
+            Window(
+                FormattedTextControl(lambda: self.picker.rows() if self.picker else []),
+                dont_extend_height=True,
+            ),
+            filter=Condition(lambda: self.picker is not None),
         )
         entry = Window(
             BufferControl(
@@ -592,7 +732,7 @@ class PanelView:
         ])  # fmt: skip
         status = Window(FormattedTextControl(self.toolbar), height=1,
                         style="class:bottom-toolbar")  # fmt: skip
-        body = HSplit([VSplit([chat, side]), rule, question, entry, status])
+        body = HSplit([VSplit([chat, side]), rule, notice, choices, question, note, entry, status])
         root = FloatContainer(
             body,
             floats=[
@@ -616,6 +756,10 @@ class PanelView:
 
     def _check_size(self, app: Application[None]) -> None:
         """The terminal was resized: the side panel, picture and text width follow."""
+        height = self._page_size()[1]
+        if height != self._last_height:  # e.g. a notice went: the chat area has more rows
+            self._last_height = height
+            self.invalidate()
         now = self.size()
         if now != self._last_size:
             first = self._last_size is None
@@ -716,6 +860,7 @@ class PanelView:
     def _keys(self) -> KeyBindings:
         kb = KeyBindings()
         empty = Condition(lambda: not self.input.text and not self.question)
+        picking = Condition(lambda: self.picker is not None)
 
         @kb.add("enter")
         def _enter(event: Any) -> None:
@@ -723,6 +868,8 @@ class PanelView:
             if state is not None and state.current_completion is not None:
                 self.input.apply_completion(state.current_completion)
                 return
+            if self.picker is not None and self.picker.selected() is None:
+                return  # nothing matches what was typed: the list stays open
             text = self.input.text
             if self._answer is not None and not self._answer.done():
                 self.input.reset()
@@ -750,6 +897,29 @@ class PanelView:
                 self.input.reset()
                 repl.save_draft("")  # reset() fires no change event; Ctrl+C discards the draft
 
+        @kb.add("escape", filter=picking, eager=True)
+        def _cancel_pick(event: Any) -> None:
+            if self._answer is not None and not self._answer.done():
+                self.input.reset()
+                self._answer.set_exception(KeyboardInterrupt())
+
+        reading = Condition(lambda: self.page is not None and self.picker is None)
+
+        @kb.add("escape", filter=reading, eager=True)
+        def _close_page(event: Any) -> None:
+            self.close_page()
+
+        for key, lines in (("up", 1), ("down", -1), ("home", 10**6), ("end", -(10**6))):
+            kb.add(key, filter=reading & empty)(lambda event, n=lines: self.scroll_by(n))
+
+        @kb.add("up", filter=picking)
+        def _pick_up(event: Any) -> None:
+            self._move_picker(-1)
+
+        @kb.add("down", filter=picking)
+        def _pick_down(event: Any) -> None:
+            self._move_picker(1)
+
         @kb.add("c-d")
         def _quit(event: Any) -> None:
             if not self.input.text and not self.is_busy():
@@ -758,11 +928,17 @@ class PanelView:
 
         @kb.add("pageup")
         def _up(event: Any) -> None:
-            self.scroll_by(SCROLL_STEP)
+            if self.picker is not None:
+                self._move_picker(-self.picker.max_rows)
+            else:
+                self.scroll_by(SCROLL_STEP)
 
         @kb.add("pagedown")
         def _down(event: Any) -> None:
-            self.scroll_by(-SCROLL_STEP)
+            if self.picker is not None:
+                self._move_picker(self.picker.max_rows)
+            else:
+                self.scroll_by(-SCROLL_STEP)
 
         @kb.add("escape", "left", filter=empty)
         @kb.add("c-left", filter=empty)
@@ -814,19 +990,20 @@ class PanelView:
 
     def start(self, line: str) -> None:
         self.scroll = 0
+        self.clear_aside()
         self.busy = asyncio.ensure_future(self._run(self.repl.process_line(line)))
 
     async def _run(self, job: Any) -> None:
         try:
             await job
         except (asyncio.CancelledError, KeyboardInterrupt):  # Ctrl+C in a question too
-            self.repl.info(self.repl.t("aborted"))
+            self.tell(self.repl.t("aborted"), self.repl.theme.dim)
         except (ChatError, ValueError) as e:
-            self.repl.warn(str(e))
+            self.tell(str(e), self.repl.theme.warn, stay=True)
         except ProviderError as e:
-            self.repl.error(str(e))
+            self.tell(str(e), self.repl.theme.error, stay=True)
         except Exception as e:  # the screen must survive anything a command does
-            self.repl.error(f"{type(e).__name__}: {e}")
+            self.tell(f"{type(e).__name__}: {e}", self.repl.theme.error, stay=True)
         self.refresh()
         if not self.repl.running or self.repl.layout_changed:
             self.app.exit()
@@ -835,6 +1012,11 @@ class PanelView:
         prefill = await self.repl.palette() or ""
         if prefill:
             self.input.text, self.input.cursor_position = prefill, len(prefill)
+
+    def redraw(self) -> None:
+        """Another screen was in front of this one: the picture must be drawn again too."""
+        self._drawn = None
+        self.invalidate()
 
     def invalidate(self) -> None:
         with contextlib.suppress(Exception):
@@ -847,6 +1029,8 @@ class PanelView:
         self._answer = asyncio.get_running_loop().create_future()
         typed = self.input.text  # what the user was writing meanwhile comes back after
         self.question, self._password = question, password
+        if self.running is not None:
+            self._answered = len(self.running.text)
         self.input.text, self.input.cursor_position = default, len(default)
         self.scroll = 0
         self.invalidate()
@@ -857,27 +1041,34 @@ class PanelView:
             self.input.reset(document=Document(typed, len(typed)))  # no change events
             self.invalidate()
 
-    async def pick(self, title: str, items: list[PickItem], current: Any = None) -> Any:
-        """A numbered list in the chat area; the answer is a number or part of a name."""
+    async def pick(
+        self, title: str, items: list[PickItem], current: Any = None, typed: str = ""
+    ) -> Any:
+        """A list above the input box: what is typed there narrows it, ↑/↓ move, Enter
+        chooses. None: cancelled."""
+        if not items:
+            return None
         repl = self.repl
-        repl.heading(title)
-        for i, item in enumerate(items, 1):
-            mark = "▸" if item.value == current else " "
-            hint = f"  · {item.hint}" if item.hint else ""
-            repl.console.print(f" {mark}{i:>3}) {item.label}{hint}", markup=False)
-        while True:
-            try:
-                answer = (await self.ask(repl.t("panel_pick", title=title))).strip()
-            except KeyboardInterrupt:
-                return None
-            if not answer:
-                return None
-            if answer.isdigit() and 1 <= int(answer) <= len(items):
-                return items[int(answer) - 1].value
-            hits = [it for it in items if answer.lower() in it.label.lower()]
-            if len(hits) == 1:
-                return hits[0].value
-            repl.warn(repl.t("panel_pick_again", n=len(hits)))
+        rows = max(3, min(10, self.size()[1] - 10))  # leave some of the chat in view
+        self.picker = picker = Picker(title, items, current=current, max_rows=rows)
+        try:
+            await self.ask(f"{title} — {repl.t('picker_footer')}", default=typed)
+        except KeyboardInterrupt:
+            return None
+        finally:
+            self.picker = None
+            self.invalidate()
+        chosen = picker.selected()
+        return chosen.value if chosen else None
+
+    def _filter_picker(self, _: Any) -> None:
+        if self.picker is not None and self.input.text != self.picker.filter:
+            self.picker.set_filter(self.input.text)
+
+    def _move_picker(self, step: int) -> None:
+        if self.picker is not None:
+            self.picker.move(step)
+            self.invalidate()
 
     # ── the side panel ──────────────────────────────────────────────────────
 

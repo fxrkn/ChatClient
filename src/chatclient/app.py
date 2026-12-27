@@ -19,7 +19,7 @@ from chatclient.core.chat import ChatError, ChatService, TurnResult
 from chatclient.i18n import Translator
 from chatclient.keys import SOURCE_KEYCHAIN, KeyStore
 from chatclient.library import Library
-from chatclient.memory.engine import MemoryEngine
+from chatclient.memory.engine import MODEL_KEY, OFF, MemoryEngine
 from chatclient.paths import AppPaths, resolve_paths
 from chatclient.providers.base import ProviderError
 from chatclient.providers.registry import ProviderRegistry, verify_key
@@ -51,11 +51,18 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="store_true",
         help="play a few days of chat, then check what the character remembers (uses -m)",
     )
+    p.add_argument(
+        "--eval-selector",
+        action="store_true",
+        help="check which notes the selector model picks for invented messages (uses --selector)",
+    )
     p.add_argument("--judge", help="model that grades --eval-roleplay replies (provider:model)")
     p.add_argument(
         "--utility",
-        help="model for memory work in the evals (provider:model, or 'chat' for -m)",
+        help="model for summaries in the evals (provider:model, or 'chat' for -m)",
     )
+    p.add_argument("--selector", help="memory's selector model in the evals (provider:model)")
+    p.add_argument("--extractor", help="memory's extractor model in the evals (provider:model)")
     p.add_argument("--compare", help="an earlier eval result file to compare with")
     p.add_argument("--no-memory", action="store_true", help="run an eval without memory")
     p.add_argument(
@@ -107,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.set_key:
         return set_key(args.set_key, config, KeyStore(paths.key_file))
-    if args.eval_roleplay or args.eval_memory or args.regrade:
+    if args.eval_roleplay or args.eval_memory or args.eval_selector or args.regrade:
         return asyncio.run(eval_roleplay(args, config, paths))
 
     notes = [t("config_created", path=paths.config_file)] if created else []
@@ -153,6 +160,12 @@ def set_key(provider: str, config: Config, keys: KeyStore) -> int:
     return 0
 
 
+def starts_at_home(args: argparse.Namespace) -> bool:
+    """The home screen, unless the command line says where to go (or changes the model of
+    the latest chat)."""
+    return not (args.char or args.session or args.new or args.model)
+
+
 async def open_app(
     args: argparse.Namespace, config: Config, paths: AppPaths, t: Translator, notes: list[str]
 ) -> ChatService:
@@ -160,7 +173,7 @@ async def open_app(
     model chosen. Raises ChatError/ValueError with a message for the user."""
     tz = resolve_tz(config.memory.timezone)
     library = Library(paths.data_dir)
-    store = Store(paths.db_file, tz=tz, day_boundary=config.memory.day_boundary, library=library)
+    store = Store(paths.db_file, tz=tz, library=library)
     library.sync(store)  # files are the source of truth; quick when nothing changed
     registry = ProviderRegistry(config, KeyStore(paths.key_file))
     memory = MemoryEngine(config, store, registry) if config.memory.enabled else None
@@ -193,10 +206,15 @@ async def open_app(
                 notes.append(t("autodetected", model=str(ref)))
             else:
                 notes.append(t("no_local"))
+    if memory is not None and memory.undecided():
+        notes.append(t("memory_no_models"))
     return chat
 
 
 async def close_app(chat: ChatService) -> None:
+    chat.close()
+    if chat.memory is not None:
+        await chat.memory.aclose()
     await chat.registry.aclose()
     chat.store.close()
 
@@ -209,15 +227,27 @@ async def eval_roleplay(args: argparse.Namespace, config: Config, paths: AppPath
 
     store = Store(paths.db_file)
     last = store.kv_get("last_model") or ""
+    for role in ("selector", "extractor"):  # as set in the app, unless named here
+        saved = store.kv_get(MODEL_KEY.format(role=role))
+        if name := getattr(args, role) or saved:
+            setattr(config.models, role, "" if name == OFF else name)
     store.close()
     chat = args.model or config.models.chat or last
     if args.utility:  # e.g. keep everything local while config names a cloud utility model
         config.models.utility = chat if args.utility == "chat" else args.utility
     judge = args.judge or config.models.utility or chat
-    if not chat:
+    if not chat and not args.eval_selector:
         print("error: no model; use -m provider:model", file=sys.stderr)
         return 1
     evals = paths.data_dir / "evals"
+    if args.eval_selector:
+        from chatclient.evaluate_selector import run_selector_eval
+
+        if not config.models.selector:
+            print("error: no selector; use --selector provider:model", file=sys.stderr)
+            return 1
+        out = evals / f"selector-{datetime.now():%Y%m%d-%H%M%S}.json"
+        return 0 if await run_selector_eval(config, out) else 1
     kind = "memory" if args.eval_memory else "roleplay"
     out = evals / f"{kind}-{datetime.now():%Y%m%d-%H%M%S}.json"
 
@@ -272,7 +302,7 @@ async def run(
             from chatclient.ui import sixel
 
             sixel.ask_terminal()  # can it draw pictures? (asked before the prompt reads input)
-        await run_repl(chat, t, paths, notes, config.ui.show_stats)
+        await run_repl(chat, t, paths, notes, starts_at_home(args))
         return 0
     except (ChatError, ProviderError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)

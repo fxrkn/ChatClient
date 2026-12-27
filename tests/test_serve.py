@@ -188,7 +188,7 @@ async def test_panel_for_a_character_with_memories(client, chat, tmp_path, monke
     char = chat.store.add_character("ai", ALPHA)
     await client.call("session.new", character="Alpha")
     s = chat.require_session()
-    chat.memory.repo.add_memory(chat.memory.scope(s), "Alpha likes rain.", kind="preference")
+    chat.memory.notes.add(chat.memory.scope(s), "Alpha likes rain.")
     pic = tmp_path / "shot.png"
     pic.write_bytes(b"png")
     monkeypatch.setattr("chatclient.serve.pictures_of", lambda *a: [(None, pic)])
@@ -196,9 +196,7 @@ async def test_panel_for_a_character_with_memories(client, chat, tmp_path, monke
     got = (await client.call("panel"))["result"]
     assert got["name"] == "Alpha" and got["personality"] == ["Calm test personality"]
     assert got["scene"] == {}  # no longer recorded; kept so older clients keep working
-    assert got["memories"] == [
-        {"content": "Alpha likes rain.", "pinned": False, "kind": "preference"}
-    ]
+    assert got["memories"] == [{"content": "Alpha likes rain.", "pinned": False, "kind": "note"}]
     assert got["picture"] == str(pic.resolve())
 
     chat.set_private(True)  # private chats show no memories

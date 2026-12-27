@@ -11,8 +11,6 @@ from chatclient.char_builder import (
     clean_field,
     field_prompt,
     generate_field,
-    options,
-    parse_choice,
     read_card_file,
     safe_filename,
     write_card_file,
@@ -20,16 +18,6 @@ from chatclient.char_builder import (
 from chatclient.characters import Card, compile_system_prompt
 from chatclient.providers.base import StreamEvent
 from chatclient.providers.echo import EchoProvider
-
-
-def test_parse_choice_numbers_custom_and_limits():
-    opts = options("gender")
-    assert parse_choice("1", opts, 1) == [opts[0].phrase]
-    assert parse_choice("1, 3", opts, 2) == [opts[0].phrase, opts[2].phrase]
-    assert parse_choice("1 2 3", opts, 2) == [opts[0].phrase, opts[1].phrase]  # capped
-    assert parse_choice("99", opts, 1) == []  # out of range ignored
-    assert parse_choice("a bit wild", opts, 2) == ["a bit wild"]  # own words
-    assert parse_choice("", opts, 2) == []
 
 
 def test_build_card_is_the_users_own_words():

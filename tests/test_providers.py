@@ -6,7 +6,11 @@ import pytest
 import respx
 
 from chatclient.config import ProviderConfig
-from chatclient.providers.anthropic import AnthropicProvider, to_anthropic_messages
+from chatclient.memory.tasks import complete_full
+from chatclient.providers.anthropic import (
+    AnthropicProvider,
+    to_anthropic_messages,
+)
 from chatclient.providers.base import ChatMessage, GenParams, ProviderError, ThinkFilter
 from chatclient.providers.gemini import GeminiProvider
 from chatclient.providers.ollama import OllamaProvider
@@ -407,3 +411,60 @@ async def test_anthropic_stream_event_handling():
     assert out[-1].finish_reason == "end_turn"
     assert fake.closed
     assert captured["system"] == "be nice"
+
+
+def test_anthropic_schema_is_sent_without_what_the_api_rejects():
+    from chatclient.memory.extractor import SCHEMA
+
+    p = AnthropicProvider("anthropic", ProviderConfig(type="anthropic", effort="low"), "k")
+    params = GenParams(json_schema=SCHEMA)
+    req = p.build_request("claude-opus-5-5", MSGS, params, extras=True)
+    assert req["output_config"]["effort"] == "low"
+    sent = req["output_config"]["format"]
+    assert sent["type"] == "json_schema"
+    text = json.dumps(sent)
+    for word in ("maxItems", "maxLength", "minimum", "maximum"):
+        assert f'"{word}"' not in text
+    item = sent["schema"]["properties"]["notes"]["items"]
+    assert item["additionalProperties"] is False
+    plain = p.build_request("claude-opus-5-5", MSGS, params, extras=False)
+    assert "output_config" not in plain
+
+
+def test_anthropic_background_tasks_dont_think_where_that_can_be_turned_off():
+    p = AnthropicProvider("anthropic", ProviderConfig(type="anthropic", effort="high"), "k")
+    task = GenParams(max_tokens=200, reasoning=False)
+    req = p.build_request("claude-haiku-5-5", MSGS, task, extras=True)
+    assert req["thinking"] == {"type": "disabled"} and req["max_tokens"] == 200
+    assert req["output_config"]["effort"] == "low"
+    req = p.build_request("claude-opus-5-6", MSGS, task, extras=True)  # always thinks
+    assert "thinking" not in req and req["max_tokens"] > 1000
+    chat = p.build_request("claude-haiku-5-5", MSGS, GenParams(max_tokens=200), extras=True)
+    assert "thinking" not in chat and chat["max_tokens"] == 200
+
+
+@respx.mock
+async def test_gemini_sends_the_schema_and_asks_again_without_it():
+    done = {
+        "candidates": [{"content": {"parts": [{"text": "{}"}]}, "finishReason": "MAX_TOKENS"}],
+        "usageMetadata": {
+            "promptTokenCount": 5, "candidatesTokenCount": 2, "thoughtsTokenCount": 7,
+        },
+    }  # fmt: skip
+    route = respx.post(
+        "https://generativelanguage.googleapis.com/v1beta/models/g1:streamGenerateContent"
+    ).mock(
+        side_effect=[
+            httpx.Response(400, json={"error": {"message": "schema not supported"}}),
+            httpx.Response(200, content=sse(done)),
+        ]
+    )
+    p = GeminiProvider("gemini", ProviderConfig(type="gemini"), "key")
+    got = await complete_full(p, "g1", MSGS, schema={"type": "object"})
+    assert got.text == "{}" and got.truncated and not got.failed
+    assert (got.usage.prompt_tokens, got.usage.thinking_tokens) == (5, 7)
+    first, second = (json.loads(c.request.content)["generationConfig"] for c in route.calls)
+    assert first["responseMimeType"] == "application/json"
+    assert first["responseJsonSchema"] == {"type": "object"}
+    assert "responseJsonSchema" not in second and "responseMimeType" not in second
+    await p.aclose()

@@ -110,7 +110,7 @@ def make_repl(chat, tmp_path):
     paths = resolve_paths(tmp_path)
     paths.ensure()
     chat.config.ui.clear_on_start = False
-    return Repl(chat, Translator(), paths, show_stats=False)
+    return Repl(chat, Translator(), paths)
 
 
 async def until(check, timeout=5.0):
@@ -148,11 +148,11 @@ async def test_panel_chats_shows_the_character_and_asks_in_the_box(chat, tmp_pat
         await until(lambda: "hello" in "".join(m.content for m in chat.history()[-1:]))
         await until(lambda: not view.is_busy())
         assert "Lena" in view.log.text
-        # a list to pick from: numbered in the chat, answered in the input box
-        inp.send_text("/switch\r")
+        # a list to pick from, above the input box
+        inp.send_text("/chats\r")
         await until(lambda: bool(view.question))
-        assert "#" in view.log.text and "1)" in view.log.text
-        inp.send_text("1\r")
+        assert "other" in "".join(text for _, text in view.picker.rows())
+        inp.send_text("\r")
         await until(lambda: not view.is_busy())
         inp.send_text("/layout inline\r")  # back to one column, then quit there
         await until(lambda: repl.panel is None and repl.prompt_session is not None)

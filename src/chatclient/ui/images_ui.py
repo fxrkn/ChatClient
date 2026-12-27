@@ -439,8 +439,8 @@ class ImageCommands:
     async def announce(self: Repl, text: str, warn: bool = False) -> None:
         """Print without breaking the line being typed."""
         show = (lambda: self.warn(text)) if warn else (lambda: self.info(text))
-        if self.panel is not None:  # the chat area is not where the typing happens
-            show()
+        if self.panel is not None:  # not part of the story: above the input box
+            self.panel.tell(text, self.theme.warn if warn else self.theme.dim, stay=warn)
         elif get_app_or_none() is not None and not self.streaming:
             await run_in_terminal(show)
         else:

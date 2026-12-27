@@ -1,0 +1,27 @@
+### system
+You keep the long-term notes of a character in an ongoing chat or roleplay. You note only what was said or happened, precisely and briefly, in the language of the conversation.
+
+### user
+Mira is played by an AI; Ali is the person talking to them.
+
+Notes Mira already has:
+1. Ali lives in Leeds.
+
+Earlier messages, only to understand the new ones (don't note anything from them):
+Ali: Big news.
+
+New messages:
+[1] Ali: I moved to Bristol yesterday.
+[2] Mira: Oh!
+
+Which things from the new messages should Mira still know weeks from now? Facts about Ali and the people and things in their life, plans, promises, decisions, events that matter later, where Mira and Ali stand with each other.
+Leave out small talk, passing moods and gestures, how something was described, whatever the notes above already say, and anything Mira claims about a shared past that the messages don't show.
+
+For each one:
+- "text": one sentence, in the language of the messages, that is clear on its own to someone who hasn't read the conversation. Use names instead of pronouns. Include what sets this person or thing apart from others of its kind (whose it is, colour, size, place). Never write words like "yesterday" or "next week"; when the time matters, tie it to an event of the story ("the morning after the storm").
+- "message": the number of the new message that shows it.
+- "quote": the words in that message that show it, copied exactly.
+- "replaces": the number of a note above, only if the new messages say that what it states is no longer so; otherwise null. More detail, or another thing of the same kind, does not replace a note.
+
+At most 8. Often there is nothing worth keeping; then the list is empty.
+Return ONLY JSON: {"notes": [{"text": "...", "message": 1, "quote": "...", "replaces": null}]}

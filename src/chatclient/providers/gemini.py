@@ -58,6 +58,9 @@ class GeminiProvider(HttpProvider):
             val = getattr(params, ours)
             if val is not None:
                 gen[theirs] = val
+        if params.json_schema:
+            gen["responseMimeType"] = "application/json"
+            gen["responseJsonSchema"] = params.json_schema
         body: dict[str, Any] = {"contents": contents}
         if system:
             body["systemInstruction"] = {"parts": [{"text": system}]}
@@ -71,35 +74,54 @@ class GeminiProvider(HttpProvider):
         require_key(self)
         model_path = model if model.startswith("models/") else f"models/{model}"
         url = f"{self.base_url}/{model_path}:streamGenerateContent?alt=sse"
-        body = self.build_body(messages, params)
         try:
+            if params.json_schema:
+                # Not every model takes a schema: ask again without it when it is refused.
+                async with self.client.stream(
+                    "POST", url, json=self.build_body(messages, params)
+                ) as resp:
+                    if resp.status_code != 400:
+                        async for ev in self._parse(resp):
+                            yield ev
+                        return
+                    detail = (await resp.aread()).decode("utf-8", "replace")[:300]
+                    log.info("%s: retrying without a schema: %s", self.name, detail)
+            body = self.build_body(messages, params.merged({"json_schema": None}))
             async with self.client.stream("POST", url, json=body) as resp:
-                await self.raise_for_status(resp)
-                usage: Usage | None = None
-                finish: str | None = None
-                async for sse in iter_sse(resp):
-                    try:
-                        chunk = json.loads(sse.data)
-                    except ValueError:
-                        continue
-                    if "error" in chunk:
-                        raise ProviderError(f"{self.name}: {chunk['error'].get('message')}")
-                    if fb := chunk.get("promptFeedback", {}).get("blockReason"):
-                        raise ProviderError(f"{self.name}: prompt blocked ({fb})")
-                    text = ""
-                    for cand in chunk.get("candidates") or []:
-                        for part in (cand.get("content") or {}).get("parts") or []:
-                            if part.get("thought"):
-                                continue  # hidden reasoning
-                            text += part.get("text") or ""
-                        finish = cand.get("finishReason") or finish
-                    if um := chunk.get("usageMetadata"):
-                        usage = Usage(um.get("promptTokenCount"), um.get("candidatesTokenCount"))
-                    if text:
-                        yield StreamEvent(text=text)
-                yield StreamEvent(usage=usage, finish_reason=(finish or "STOP").lower())
+                async for ev in self._parse(resp):
+                    yield ev
         except httpx.HTTPError as e:
             raise self.connection_error(e) from e
+
+    async def _parse(self, resp: httpx.Response) -> AsyncIterator[StreamEvent]:
+        await self.raise_for_status(resp)
+        usage: Usage | None = None
+        finish: str | None = None
+        async for sse in iter_sse(resp):
+            try:
+                chunk = json.loads(sse.data)
+            except ValueError:
+                continue
+            if "error" in chunk:
+                raise ProviderError(f"{self.name}: {chunk['error'].get('message')}")
+            if fb := chunk.get("promptFeedback", {}).get("blockReason"):
+                raise ProviderError(f"{self.name}: prompt blocked ({fb})")
+            text = ""
+            for cand in chunk.get("candidates") or []:
+                for part in (cand.get("content") or {}).get("parts") or []:
+                    if part.get("thought"):
+                        continue  # hidden reasoning
+                    text += part.get("text") or ""
+                finish = cand.get("finishReason") or finish
+            if um := chunk.get("usageMetadata"):
+                usage = Usage(
+                    um.get("promptTokenCount"),
+                    um.get("candidatesTokenCount"),
+                    um.get("thoughtsTokenCount"),
+                )
+            if text:
+                yield StreamEvent(text=text)
+        yield StreamEvent(usage=usage, finish_reason=(finish or "STOP").lower())
 
     async def list_models(self) -> list[str]:
         require_key(self)

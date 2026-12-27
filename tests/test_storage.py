@@ -37,6 +37,21 @@ def test_upgrade_from_v1_keeps_data(tmp_path, monkeypatch):
     new.close()
 
 
+def test_the_model_chosen_as_writer_becomes_the_extractor(tmp_path, monkeypatch):
+    import chatclient.storage as storage
+
+    path = tmp_path / "old.db"
+    monkeypatch.setattr(storage, "MIGRATIONS", MIGRATIONS[:9])
+    old = Store(path)
+    old.kv_set("memory_writer_model", "cloud:good")
+    old.close()
+    monkeypatch.setattr(storage, "MIGRATIONS", MIGRATIONS)
+    new = Store(path)
+    assert new.kv_get("memory_extractor_model") == "cloud:good"
+    assert new.kv_get("memory_writer_model") is None
+    new.close()
+
+
 def test_branch_follows_head(store):
     s = store.create_session("echo:echo")
     a = store.add_message(s.id, None, "user", "first")

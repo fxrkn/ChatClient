@@ -82,6 +82,7 @@ Result of a streaming request:
 ```
 
 `refused` is true when the provider said the model declined (its stop reason).
+`recalled` counts the notes the selector added; those that go with every reply aren't counted.
 `message` may be `null` if nothing was written. `alternatives.index` is 0-based.
 `memory.struggling` turns true when background memory work keeps failing (usually the
 model can't manage it); worth telling the user once, with `error`.
@@ -106,7 +107,7 @@ model can't manage it); worth telling the user once, with `error`.
 | `private.set` | `on` (bool) | session |
 | `note.set` | `text` (empty clears it) | `{note}` — the user's note, sent with every message of this session until cleared (`/note`); at most 300 characters |
 | `prompt.last` | — | `{messages: [{role, content}]}` — exactly what the model was sent for the latest reply in this session (empty in another session) |
-| `draft` | `text` | `{}` — does nothing any more (sending never waits for memory); kept so older clients keep working |
+| `draft` | `text` | `{}` — does nothing any more; kept so older clients keep working |
 
 A session:
 
@@ -129,7 +130,7 @@ beside the chat, so another front end can draw the same layout:
  "name": "Lena", "title": "Lena", "age": 27, "content": "mature", "private": false,
  "personality": ["warm", "curious"],
  "scene": {},
- "memories": [{"content": "Sam likes tea.", "pinned": true, "kind": "preference"}],
+ "memories": [{"content": "Sam likes tea.", "pinned": true, "kind": "note"}],
  "model": "ollama:x"}
 ```
 
@@ -153,9 +154,10 @@ again, ideally not more than once per notification burst:
 Also call `panel` after `session.new`, `session.open`, `model.set`, `content.set` and
 `private.set`, which change it without a notification.
 
-## Pictures (ComfyUI)
+## Pictures
 
-A picture of the current moment, drawn by the user's local ComfyUI. It runs in the
+A picture of the current moment, drawn by the user's local ComfyUI or by an online image
+model, whichever is set up in the terminal app (`/pic setup`). It runs in the
 background: send messages meanwhile; the answer to `picture` comes when it's ready
 (typically 5–30 s). One picture at a time (`busy` otherwise).
 
@@ -204,15 +206,13 @@ background: send messages meanwhile; the answer to `picture` comes when it's rea
 ← {"event":"ready","protocol":1,"version":"0.1.0","notes":[]}
 → {"id":1,"method":"session.new","params":{"character":"Lena"}}
 ← {"id":1,"result":{"session":{…},"history":[{"role":"assistant","content":"*Lena looks up from a stack of books…*",…}]}}
-→ {"id":2,"method":"draft","params":{"text":"what are you reading"}}
-← {"id":2,"result":{}}
-→ {"id":3,"method":"send","params":{"text":"what are you reading tonight?"}}
-← {"id":3,"event":"start","model":"ollama:x"}
-← {"id":3,"event":"token","text":"*He"}
+→ {"id":2,"method":"send","params":{"text":"what are you reading tonight?"}}
+← {"id":2,"event":"start","model":"ollama:x"}
+← {"id":2,"event":"token","text":"*He"}
 ← …
-← {"id":3,"result":{"message":{…},"stats":{…},"alternatives":{"count":1,"index":0}}}
-→ {"id":4,"method":"shutdown"}
-← {"id":4,"result":{}}
+← {"id":2,"result":{"message":{…},"stats":{…},"alternatives":{"count":1,"index":0}}}
+→ {"id":3,"method":"shutdown"}
+← {"id":3,"result":{}}
 ```
 
 The protocol version is `1`. New methods and fields may be added; existing ones won't

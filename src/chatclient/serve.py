@@ -363,8 +363,7 @@ class Server:
         return {"note": self.chat.set_note(str(p.get("text") or ""))}
 
     async def draft(self, p: dict[str, Any]) -> Any:
-        """Kept for older clients: nothing to prepare any more (sending never waits for
-        memory), so it does nothing."""
+        """Kept for older clients: there is nothing to prepare, so it does nothing."""
         return {}
 
     async def last_prompt(self, p: dict[str, Any]) -> Any:
@@ -478,6 +477,8 @@ class Server:
                 await asyncio.sleep(3)
 
     def interrupt_memory_job(self) -> None:
+        if self.chat.memory is None or not self.chat.memory.interruptible:
+            return
         if self.job_task is not None and not self.job_task.done():
             self.job_task.cancel()
 

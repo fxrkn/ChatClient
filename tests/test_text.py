@@ -23,9 +23,6 @@ def test_short_title():
     assert t.endswith("…") and len(t) <= 31
 
 
-def test_local_day_respects_boundary():
-    tz = ZoneInfo("Europe/Istanbul")  # UTC+3
-    # 22:30 UTC on the 12th = 01:30 local on the 13th → still "the 12th" with a 04:00 boundary
-    dt = datetime(2026, 11, 12, 22, 30, tzinfo=UTC)
-    assert local_day(dt, tz, "04:00").isoformat() == "2026-11-12"
-    assert local_day(dt, tz, "00:00").isoformat() == "2026-11-13"
+def test_local_day_is_the_users_day():
+    dt = datetime(2026, 11, 12, 22, 30, tzinfo=UTC)  # 01:30 on the 13th in Istanbul
+    assert local_day(dt, ZoneInfo("Europe/Istanbul")).isoformat() == "2026-11-13"

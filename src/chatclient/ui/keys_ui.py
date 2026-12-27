@@ -86,6 +86,7 @@ class KeyCommands:
         except Exception as e:
             raise ChatError(self.t("key_save_failed", error=str(e))) from e
         await self.chat.registry.reset(name)
+        self.models_loaded = False  # the key may bring new models
         if where == SOURCE_KEYCHAIN:
             self.info(self.t("key_saved_keychain", name=name))
         else:
@@ -97,6 +98,7 @@ class KeyCommands:
         reg = self.chat.registry
         removed = reg.keys.remove(name)
         await reg.reset(name)
+        self.models_loaded = False
         self.info(self.t("key_removed" if removed else "key_nothing_removed", name=name))
         _key, source = reg.keys.lookup(name, reg.configs[name])
         if source:

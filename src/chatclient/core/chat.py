@@ -1,8 +1,8 @@
 """Chat orchestration: sessions, sending, streaming, regenerate/undo.
 
 UI-independent. The REPL (or any future front end) drives it and renders the
-``StreamEvent``s it yields. One model call per turn: memory adds what it found by
-code, so a reply waits for nothing but the chat model.
+``StreamEvent``s it yields. Before a reply, memory's selector may be asked which of the
+notes that don't fit it needs; the reply waits at most ``[memory] wait`` seconds for that.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ import logging
 import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
-from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from chatclient.characters import (
@@ -41,10 +40,12 @@ from chatclient.providers.base import (
 from chatclient.providers.registry import ModelRef, ProviderRegistry, parse_model_ref
 from chatclient.storage import Message, Session, Store
 from chatclient.text import MESSAGE_OVERHEAD_TOKENS, estimate_tokens, short_title
-from chatclient.timeutil import from_iso, local_day, to_local, utcnow
+from chatclient.timeutil import local_day, utcnow
 from chatclient.utility import SAME_AS_CHAT, UTILITY_KEY, utility_spec
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from chatclient.memory.engine import MemoryEngine
 
 log = logging.getLogger(__name__)
@@ -81,21 +82,6 @@ PARAM_TYPES: dict[str, type] = {
 }
 
 
-TIME_GAP = timedelta(hours=6)  # a break long enough for a person to notice
-
-
-def _duration(d: timedelta) -> str:
-    hours = d.total_seconds() / 3600
-    if hours < 48:
-        return f"{round(hours)} hours"
-    days = round(hours / 24)
-    if days < 14:
-        return f"{days} days"
-    if days < 60:
-        return f"{round(days / 7)} weeks"
-    return f"{round(days / 30)} months"
-
-
 class ChatError(Exception):
     """A user-facing problem that is not a provider failure (no model, nothing to undo...)."""
 
@@ -115,7 +101,9 @@ class TurnResult:
     cancelled: bool = False
     thought: str = ""  # the model's hidden <think> part, kept with the reply
     context: BuiltContext | None = None
-    recalled: int = 0  # memories / quotes / day summaries brought into this turn
+    recalled: int = 0  # notes the selector added to this turn
+    notes: dict[str, list[int]] = field(default_factory=dict)  # ids sent, kept with the reply
+    full: int = 0  # percent of the prompt budget used, kept with the reply
     refused: bool = False  # the provider said the model declined (its stop reason)
 
     @property
@@ -171,6 +159,7 @@ class ChatService:
     def new_session(
         self, model: str | None = None, title: str = "", character_id: int | None = None
     ) -> Session:
+        self._leaving()
         char = self.store.get_character(character_id)
         persona = self.default_persona()
         s = self.store.create_session(
@@ -237,7 +226,14 @@ class ChatService:
                 added += 1
         return added
 
+    def chats_with(self, char: Character) -> list[Session]:
+        return [s for s in self.store.all_sessions() if s.character_id == char.id]
+
     def delete_character(self, char: Character) -> None:
+        """The character goes, and every chat with it: they are in its folder. If one of
+        them was open, the latest other chat is open afterwards (or a new one)."""
+        for s in self.chats_with(char):
+            self.delete_session(s.id)
         if char.builtin_key:
             removed = set(json.loads(self.store.kv_get(REMOVED_BUILTINS_KEY) or "[]"))
             removed.add(char.builtin_key)
@@ -245,7 +241,11 @@ class ChatService:
         if self.store.kv_get(DEFAULT_PERSONA_KEY) == str(char.id):
             self.store.kv_set(DEFAULT_PERSONA_KEY, "")
         self.store.delete_character(char.id)
-        self.refresh()
+        if self.session is not None and self.store.get_session(self.session.id) is None:
+            self.session = None
+            self.resume_or_create()
+        else:
+            self.refresh()
 
     def clear_persona(self) -> None:
         self.store.kv_set(DEFAULT_PERSONA_KEY, "")
@@ -256,9 +256,64 @@ class ChatService:
         s = self.store.get_session(session_id)
         if s is None:
             raise ChatError(f"session {session_id} not found")
+        if self.session is not None and self.session.id != s.id:
+            self._leaving()
         self.session = s
         self.store.kv_set(LAST_SESSION_KEY, str(s.id))
         return s
+
+    def _leaving(self) -> None:
+        """The open chat is being left: memory notes what it hasn't read yet."""
+        if self.memory is None or self.session is None:
+            return
+        s = self.store.get_session(self.session.id)  # it may just have been deleted
+        if s is not None:
+            try:
+                self.memory.leave(s)
+            except Exception:
+                log.exception("scheduling memory work failed")
+
+    def close(self) -> None:
+        self._leaving()
+
+    def delete_session(self, session_id: int) -> None:
+        """The chat goes, and its notes with it."""
+        s = self.store.get_session(session_id)
+        if s is None:
+            raise ChatError(f"session {session_id} not found")
+        char = self.store.get_character(s.character_id)
+        self.store.delete_session(s.id)
+        if self._last_prompt is not None and self._last_prompt[0] == s.id:
+            self._last_prompt = None  # the next new chat may get the same number
+        if self.memory is not None:
+            self.memory.forget_session(s.id)
+        if self.store.library is not None and char is not None:
+            self.store.library.forget_chat(char, s.uuid)
+            self.store.library.write_memory(self.store, char)
+
+    def delete_all(self, characters: bool) -> list[Path]:
+        """Every chat with its notes; ``characters``: the characters and personas too.
+        A new, empty chat is open afterwards. Returns files that could not be deleted."""
+        if characters:
+            keys = self.store.builtin_keys()
+            if keys:  # shipped ones stay away, as when deleted one by one
+                keys |= set(json.loads(self.store.kv_get(REMOVED_BUILTINS_KEY) or "[]"))
+                self.store.kv_set(REMOVED_BUILTINS_KEY, json.dumps(sorted(keys)))
+            self.store.kv_set(DEFAULT_PERSONA_KEY, "")
+        self.session = self._last_prompt = None
+        if self.memory is not None:
+            self.memory.forget_all()
+        lib = self.store.library
+        left = lib.clear(self.store, characters) if lib is not None else []
+        self.store.wipe(characters)
+        self.new_session()
+        return left
+
+    def persona_from_backup(self, persona_uuid: str) -> None:
+        """The persona that was in use, unless another one is by now."""
+        persona = self.store.character_by_uuid(persona_uuid)
+        if persona is not None and persona.kind == "user" and self.default_persona() is None:
+            self.store.kv_set(DEFAULT_PERSONA_KEY, str(persona.id))
 
     def resume_or_create(self) -> Session:
         last = self.store.kv_get(LAST_SESSION_KEY)
@@ -337,6 +392,8 @@ class ChatService:
         """Private: nothing from this session is remembered, indexed or recalled, and
         whatever memory already took from it is dropped."""
         s = self.require_session()
+        if s.private and not private and self.memory is not None:
+            self.memory.seal(self.refresh())  # what was said in private stays unread
         self.store.update_session(s.id, private=int(private))
         if private:
             self.store.forget_session_memory(s.id)
@@ -344,7 +401,8 @@ class ChatService:
                 self.memory.forget_session(s.id)
             char = self.character()
             if self.store.library is not None and char is not None:
-                self.store.library.write_memory(self.store, char)  # drop it from the file too
+                self.store.library.forget_chat(char, s.uuid)  # and from the files
+                self.store.library.write_memory(self.store, char)
         self.refresh()
 
     def card_note(self) -> str:
@@ -588,10 +646,10 @@ class ChatService:
         result: TurnResult | None = None,
     ) -> BuiltContext:
         """The request for a reply to ``last``. Only when ``last``
-        is the user's new message does anything go next to it: what memory found, a
-        break in time, the user's note, the card's own note."""
+        is the user's new message does anything go next to it: what memory found,
+        the user's note, the card's own note."""
         budget = self.context_budget(ref, params)
-        today = local_day(utcnow(), self.store.tz, self.store.day_boundary)
+        today = local_day(utcnow(), self.store.tz)
         system = self.effective_system_prompt()
         story: list[StoryPart] = []
         background: list[str] = []
@@ -599,21 +657,21 @@ class ChatService:
             branch = self.store.branch(last.id)  # full branch: memory checks what is current
             query = last.content if last.role == "user" else ""
             visible = self._likely_visible(branch, budget, system)
-            mem = await self.memory.prepare(self.refresh(), query, branch, visible)
+            mem = await self.memory.prepare(self.refresh(), query, branch, visible, budget)
             if mem.known:  # after the card, before the story so far: changes rarely
                 system = f"{system}\n\n{mem.known}"
             story = mem.story
             if query and mem.background:
                 background.append(mem.background)
             if result is not None:
-                result.recalled = mem.recall.count
+                result.recalled = len(mem.notes)
+                sent = {"sent": mem.always, "picked": mem.notes}
+                result.notes = {k: [n.id for n in notes] for k, notes in sent.items() if notes}
             history = branch[-500:]
         else:
             history = self.store.branch(last.id, limit=500)
         after: list[str] = []  # wishes, not facts: behind the message, read last
         if last.role == "user":
-            if gap := self._time_gap_note(last):
-                background.append(gap)
             if note := self.note():
                 # The user's own words for the story. Inside "Background" it read as a
                 # fact nobody asked for, and the character did the opposite; without
@@ -621,8 +679,8 @@ class ChatService:
                 after.append(f"[{self.user_name()}'s note, outside the story: {note}]")
             if line := self.card_note():
                 after.append(f"[Outside the story: {line}]")
-        # No calendar date in a story: characters brought the year and weekday into the
-        # scene, and the story keeps its own time.
+        # A story keeps its own time: characters brought the year and weekday into the
+        # scene, and closing the app for three days doesn't end the evening in it.
         ctx = build_context(
             system,
             history,
@@ -633,38 +691,16 @@ class ChatService:
             user_name=self.user_name(),
             after="\n".join(after) or None,
         )
+        if result is not None:
+            result.full = min(100, round(100 * ctx.estimated_tokens / budget))
         return ctx
-
-    def _time_gap_note(self, user_msg: Message) -> str:
-        """A fact for the character when the user comes back after a while ("it has been
-        3 days"); how to react is the model's call. Only on the first message after the
-        gap, so it is never repeated."""
-        before = self.store.get_message(user_msg.parent_id) if user_msg.parent_id else None
-        if before is None or self.character() is None:
-            return ""
-        try:
-            gap = from_iso(user_msg.created_at) - from_iso(before.created_at)
-        except ValueError:
-            return ""
-        if gap < TIME_GAP:
-            return ""
-        when = to_local(from_iso(before.created_at), self.store.tz)
-        return (
-            f"The previous message in this conversation was {_duration(gap)} ago "
-            f"({when:%A %d %B, %H:%M})."
-        )
 
     def _likely_visible(self, branch: list[Message], budget: int, system: str) -> set[int]:
         """Messages that will be in the prompt verbatim (so recall doesn't repeat them).
         Same newest-first packing as build_context, leaving room for memory blocks."""
         assert self.memory is not None
-        cfg = self.memory.cfg
-        from chatclient.memory.engine import KNOWN_TOKENS  # memory imports this module
-
-        room = (
-            budget - estimate_tokens(system) - cfg.summary_tokens - cfg.recall_tokens
-            - KNOWN_TOKENS - 200
-        )  # fmt: skip
+        notes = self.memory.reserve(self.require_session(), budget)
+        room = budget - estimate_tokens(system) - self.memory.cfg.summary_tokens - notes - 200
         out: set[int] = set()
         for i, m in enumerate(reversed(branch)):
             room -= estimate_tokens(m.content) + MESSAGE_OVERHEAD_TOKENS
@@ -711,7 +747,7 @@ class ChatService:
         self._after_reply()  # after the check: memory skips a declined reply
 
     def utility_model(self) -> str | None:
-        """The model doing memory work for this session (see chatclient.utility)."""
+        """The model for summaries and other small jobs (see chatclient.utility)."""
         return utility_spec(self.store, self.config, self.require_session().model)
 
     def set_utility_model(self, spec: str | None) -> None:
@@ -800,6 +836,10 @@ class ChatService:
             meta["finish_reason"] = result.finish_reason
         if result.thought:
             meta["thought"] = result.thought
+        if result.notes:
+            meta["notes"] = result.notes
+        if result.full:
+            meta["full"] = result.full
         usage = result.usage or Usage()
         result.message = self.store.add_message(
             user_msg.session_id,

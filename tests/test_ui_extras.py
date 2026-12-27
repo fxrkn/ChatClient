@@ -26,7 +26,7 @@ async def drain(agen):
 async def run_script(chat, tmp_path, keys):
     paths = resolve_paths(tmp_path)
     paths.ensure()
-    repl = Repl(chat, Translator(), paths, show_stats=True)
+    repl = Repl(chat, Translator(), paths)
     with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
         inp.send_text(keys)
         await repl.run([])
@@ -174,8 +174,8 @@ async def test_model_switch_and_char_pickers(chat, tmp_path, shipped):
     chat.new_session(model="echo:echo", title="ikinci")
     keys = (
         "/model\r\r"  # only echo:echo answers (the local server is offline) → choose it
-        "/switch\r" + DOWN + "\r"  # sessions newest first → second row is the first session
-        "/char use\r" + "alpha\r"  # type to filter, Enter
+        "/chats\r" + DOWN + "\r"  # chats newest first → second row is the first session
+        "/new\r" + "alpha\r"  # type to filter, Enter
         "/quit\r"
     )
     await run_script(chat, tmp_path, keys)

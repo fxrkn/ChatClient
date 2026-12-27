@@ -2,13 +2,13 @@
 
 Layout of every request:
   system:  rules + character card + persona            (stable → cache-friendly)
+           what the character remembers                (changes when a note is made)
            "Story so far" summaries of older messages  (changes only occasionally)
-           current date
+           current date (only without a character)
   history: as many recent messages as fit, verbatim
   newest user turn: the user's own words, untouched; only when there is something to
-           add, a short background block goes in front of them (what the character
-           remembers, time that passed, the card's post-history line). Information,
-           not orders: the user's message stays the last and the main thing read.
+           add, a short background block goes in front of them (notes the selector
+           added, time that passed), and the user's and the card's own note behind.
 """
 
 from __future__ import annotations

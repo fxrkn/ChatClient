@@ -96,7 +96,7 @@ def key_chat(store, tmp_path):
 async def run_keys(chat, tmp_path, keys):
     paths = resolve_paths(tmp_path)
     paths.ensure()
-    repl = Repl(chat, Translator(), paths, show_stats=False)
+    repl = Repl(chat, Translator(), paths)
     with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
         inp.send_text(keys)
         await repl.run([])

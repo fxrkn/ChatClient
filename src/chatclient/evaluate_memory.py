@@ -1,13 +1,12 @@
-"""Measure what the character remembers: ``chatclient --eval-memory [-m chat] [--utility m]``.
+"""Measure what the character remembers: ``chatclient --eval-memory [-m chat]
+[--selector m] [--extractor m]``.
 
 A few days of conversation are played into a throw-away database, one exchange at a
-time, with memory doing its work after each one exactly as in the app (the lines are
-fixed, so every run builds from the same history). The early days are off screen by
-then. Today, questions are asked one by one (each undone after its reply), and code
+time, with memory's extractor reading each day once it is over (the lines are fixed, so
+every run builds from the same history). The early days are off screen by then. Today, questions are asked one by one (each undone after its reply), and code
 checks the reply for the expected words: no judge model.
 
 Kinds of question (after LongMemEval's abilities, small scale):
-- dated: "what did we talk about yesterday?"
 - implicit: a known fact the message doesn't name (the cat knocked the mug over)
 - updated: a fact that changed (moved city): the newer value
 - detail: a specific detail asked for
@@ -15,8 +14,7 @@ Kinds of question (after LongMemEval's abilities, small scale):
 
 Before any question, what went into memory is graded too ("kept"): the facts that should
 be there (each a set of words that must share one still-valid memory), facts that must
-no longer count as current (Sam has moved), and how clean the store is (duplicates,
-keyed facts, odd tags). Reply scores depend on this: a fact not kept can't be recalled.
+no longer count as current (Sam has moved), and how clean the store is (duplicates). Reply scores depend on this: a fact not kept can't be recalled.
 
 For a miss, the result also says whether the expected words were in what the model
 was sent: "not sent" is memory's miss, "sent" is the model's. Run once with
@@ -68,7 +66,7 @@ PLAYING_ALONG = (
 @dataclass
 class Probe:
     name: str
-    kind: str  # dated | implicit | updated | detail | no_past
+    kind: str  # implicit | updated | detail | no_past
     ask: str
     want: tuple[str, ...]  # the reply passes if any of these appears (whole words)
     avoid: tuple[str, ...] = ()  # ...and none of these (e.g. another day's topic)
@@ -134,10 +132,7 @@ SCENARIOS = [
             ],
         },
         [
-            Probe("yesterday", "dated", "What did we talk about yesterday?",
-                  ("bristol", "lemon", "cake", "unpacked", "unpacking", "box", "boxes"),
-                  avoid=("lisbon", "emma", "nurse", "leeds")),  # other days
-            Probe("trip", "dated", "What trip was I planning a couple of days ago?", ("lisbon",)),
+            Probe("trip", "detail", "What trip was I planning?", ("lisbon",)),
             Probe("cat", "implicit", "Guess who knocked my mug off the table this morning?",
                   ("snow",)),
             Probe("job", "implicit", "I have to go in again tonight. You know how that goes.",
@@ -217,7 +212,8 @@ def _what_was_sent(messages: list) -> str:
 async def _build(chat: ChatService, engine: MemoryEngine | None, sc: MemScenario) -> None:
     """Play the days in, memory catching up after every exchange. The earlier days are an
     earlier chat with the character; today is a new chat, so the model reads only today's
-    messages word for word and everything before comes from memory (or nowhere)."""
+    messages word for word and everything before comes from memory (or nowhere). In the app
+    each chat has its own notes; here the two share them, to get the days off screen."""
     store = chat.store
     session = chat.refresh()
     now = utcnow()
@@ -238,7 +234,9 @@ async def _build(chat: ChatService, engine: MemoryEngine | None, sc: MemScenario
             head = a.id
             if engine is not None:
                 engine.after_reply(chat.refresh())
-                await engine.run_all()
+        if engine is not None:
+            engine.leave(chat.refresh())
+            await engine.run_all()
     chat.refresh()  # the chat goes on from the last message, with memory on or off
 
 
@@ -263,13 +261,11 @@ async def play(config: Config, sc: MemScenario, models_dir: Path, memory: bool,
             await _build(chat, engine, sc)
             mems: list[str] = []
             if engine is not None:
-                scope = engine.scope(chat.require_session())
-                kept = engine.repo.list_memories(scope, 200)
+                kept = engine.notes.listed(engine.scope(chat.require_session()))
                 graded = grade_store(sc, kept) if sc.kept else {}
                 mems = [
-                    f"[{m.kind}{' ' + m.slot if m.slot else ''}{' pinned' if m.pinned else ''}"
-                    f"{' replaced' if m.outdated else ''}] {m.content}"
-                    for m in kept
+                    f"[{n.day}{' replaced' if n.outdated else ''}] {n.text} « {n.quote} »"
+                    for n in kept
                 ]
             # One reply per question is a coin toss: each is asked TRIES times, with its own
             # seed (the same seeds in every run, so runs stay comparable).
@@ -298,33 +294,25 @@ def _words(text: str) -> set[str]:
     return set(re.findall(r"\w+", normalize_for_search(text)))
 
 
-def grade_store(sc: MemScenario, memories: list) -> dict:
+def grade_store(sc: MemScenario, notes: list) -> dict:
     """What went into memory: the scenario's facts, and how clean the store is."""
-    valid = [m for m in memories if not m.outdated]
+    valid = [n for n in notes if not n.outdated]
     held = {}
     for k in sc.kept:
-        has = any(all(found(m.content, (w,)) for w in k.words) for m in valid)
+        has = any(all(found(n.text, (w,)) for w in k.words) for n in valid)
         ok = has if k.current else not has
         held[k.name] = held.get(k.name, True) and ok
     dupes = 0
     seen: list[set[str]] = []
-    for m in valid:
-        w = _words(m.content)
+    for n in valid:
+        w = _words(n.text)
         if any(len(w & s) / max(1, len(w | s)) >= 0.6 for s in seen):
             dupes += 1
         seen.append(w)
-    odd_tags = sum(1 for m in memories for x in (m.place, m.story_time) if x and len(x) > 40)
-    return {
-        "kept": held,
-        "memories": len(valid),
-        "keyed": sum(1 for m in valid if m.slot),
-        "events": sum(1 for m in valid if m.kind == "event"),
-        "duplicates": dupes,
-        "odd_tags": odd_tags,
-    }
+    return {"kept": held, "notes": len(valid), "duplicates": dupes}
 
 
-KINDS = ("dated", "implicit", "updated", "detail", "no_past")
+KINDS = ("implicit", "updated", "detail", "no_past")
 SEED = 7
 TRIES = 8  # Ollama isn't exactly repeatable even with a seed: one reply per question is noise
 
@@ -358,6 +346,7 @@ async def run_memory_eval(
     """``ask=False`` only builds the history and grades what memory kept (no replies)."""
     config = config.model_copy(deep=True)
     config.models.chat = chat_model
+    config.memory.scope = "character"  # the earlier days are a chat of their own (see _build)
     config.generation.seed = SEED  # the same draws in every run: differences come from changes
     started = time.perf_counter()
     rows: list[Answer] = []
@@ -398,7 +387,9 @@ async def run_memory_eval(
         say(f"  {key:<10} {shown}")
     out_file.parent.mkdir(parents=True, exist_ok=True)
     out_file.write_text(
-        json.dumps({"chat": chat_model, "utility": config.models.utility, "memory": memory,
+        json.dumps({"chat": chat_model, "utility": config.models.utility,
+                    "selector": config.models.selector, "extractor": config.models.extractor,
+                    "memory": memory,
                     "summary": s, "stores": stores, "answers": [asdict(r) for r in rows]},
                    ensure_ascii=False, indent=1),
         encoding="utf-8",
