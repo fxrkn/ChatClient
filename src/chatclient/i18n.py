@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 STRINGS: dict[str, str] = {
     "welcome": "Type a message · /home the menu · /help commands · Ctrl+D quit",
+    "home_update": "Update available: {version}  ·  chatclient --update",
     "home_continue": "Continue",
     "home_new": "New",
     "home_chats": "Chats",

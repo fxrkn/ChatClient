@@ -50,4 +50,9 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           sh install.sh
-          "$HOME/.local/bin/chatclient" -m echo:echo -p hello
+          export PATH="$HOME/.local/bin:$PATH"
+          chatclient -m echo:echo -p hello
+          chatclient --update
+          chatclient -m echo:echo -p "still here"
+          chatclient --uninstall < /dev/null
+          ! command -v chatclient

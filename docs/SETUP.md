@@ -23,10 +23,12 @@ on Windows 10/11, Linux and macOS; on Windows, Windows Terminal is the best plac
 
 | | |
 |---|---|
-| Update | close ChatClient and run the same line again |
-| Uninstall | `uv tool uninstall chatclient` |
+| Update | `chatclient --update` (or the line above again). The home screen says when there is a new version |
+| Uninstall | `chatclient --uninstall` |
 
-Neither touches your characters, chats and settings (see [Data](#data)).
+Neither touches your characters, chats and settings (see [Data](#data)), unless you answer the
+uninstaller with `delete all`. To know about new versions, an installed ChatClient reads the
+version number on GitHub once a day; it sends nothing about you.
 
 The first run creates a commented config file; `/config` inside the app shows where it is.
 
